@@ -2,3 +2,4 @@
 
 # The guest images are compiled artefacts. Git must not touch a byte of them.
 fixtures/*.elf binary
+fixtures/riscv-tests/*.elf binary

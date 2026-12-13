@@ -58,6 +58,28 @@ jobs:
       - name: Report whether the rebuild changed the images
         run: git diff --stat -- fixtures/ || true
 
+  riscv-tests:
+    name: Rebuild the official riscv-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: rustup toolchain install stable --profile minimal
+      - name: Install the RISC-V GNU toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-riscv64-unknown-elf
+          riscv64-unknown-elf-gcc --version | head -n 1
+
+      # The committed images are what `cargo test` runs. This rebuilds them from
+      # riscv-tests at the pinned commit with the runner's toolchain and runs the
+      # suites against the fresh ones. A different assembler may lay out the
+      # bytes differently, so only the verdicts have to match.
+      - run: sh tools/build-riscv-tests.sh
+      - run: cargo test --release --test riscv_tests
+      - name: Report whether the rebuild changed the images
+        run: git diff --stat -- fixtures/riscv-tests/ || true
+
   mutations:
     name: Mutation evidence
     runs-on: ubuntu-latest
