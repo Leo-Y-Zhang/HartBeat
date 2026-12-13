@@ -1,13 +1,14 @@
 """Break the emulator on purpose, and record which gate notices.
 
 A test that has never been observed failing is decoration. This applies each
-mutation to a green tree, runs the three gates separately, records which of them
+mutation to a green tree, runs the four gates separately, records which of them
 caught it, and reverts.
 
 The interesting column is which gate fired. Three of the mutations are applied to
 *both* interpreters at once, which is what a misreading of the specification
 would look like -- the lockstep comparison is blind to those by construction, and
-only the compiled-program gate can see them.
+only the gates whose instructions were encoded outside this repository (the
+compiled programs and the official riscv-tests) can see them.
 
     python tools/mutations.py
 """
@@ -29,7 +30,7 @@ DECODE = "crates/hartbeat/src/decode.rs"
 REF = "crates/hartbeat-ref/src/lib.rs"
 COMMON = "crates/hartbeat/tests/common/mod.rs"
 
-GATES = ["spec_vectors", "lockstep", "programs"]
+GATES = ["spec_vectors", "lockstep", "programs", "riscv_tests"]
 
 MUTATIONS = [
     dict(
@@ -54,7 +55,9 @@ MUTATIONS = [
         edits=[(EXEC, "let target = hart.reg(rs1).wrapping_add(imm as u32) & !1;",
                       "let target = hart.reg(rs1).wrapping_add(imm as u32);")],
         why="Every indirect call goes through this, and the bit is only ever set "
-            "when the offset is odd -- which a compiler does emit.",
+            "when the offset is odd -- which a compiler does emit. The official "
+            "riscv-tests never form an odd target, so only the hand-written case "
+            "sees this one.",
     ),
     dict(
         name="Unsigned comparison becomes signed",
@@ -138,9 +141,10 @@ MUTATIONS = [
             "accept encodings the specification reserves. This one is expected to "
             "SURVIVE and is kept for that reason: it changes nothing about any "
             "valid program, so no amount of running valid programs can see it, and "
-            "the two interpreters agree because both were changed. Catching it "
-            "needs a conformance suite that asserts reserved encodings are "
-            "refused, which this repository does not have.",
+            "the two interpreters agree because both were changed. The official "
+            "riscv-tests do not catch it either: they check what defined "
+            "instructions do, not that reserved encodings are refused, and "
+            "nothing in this repository tests refusal yet.",
     ),
     dict(
         name="BOTH interpreters compute AUIPC from the following instruction",
@@ -231,7 +235,7 @@ def main():
     if not all(baseline.values()):
         print("baseline is not green: {}".format(baseline), file=sys.stderr)
         return 1
-    print("baseline green on all three gates")
+    print("baseline green on all {} gates".format(len(GATES)))
 
     results = []
     for mutation in MUTATIONS:
@@ -262,7 +266,7 @@ def main():
         "# Mutation evidence",
         "",
         "A test that has never been observed failing is decoration. Each mutation",
-        "below was applied to a green tree, the three gates were run separately, and",
+        "below was applied to a green tree, the four gates were run separately, and",
         "the tree was reverted and rebuilt green afterwards.",
         "",
         "Regenerate with `python tools/mutations.py`, which does exactly that and",
@@ -273,13 +277,15 @@ def main():
         "The last three are applied to *both* interpreters at once. That is what a",
         "misreading of the specification looks like rather than a typo, and the",
         "lockstep comparison is blind to it by construction: two implementations that",
-        "are wrong in the same way agree perfectly. Only the compiled-program gate,",
-        "where the instructions were selected and encoded by LLVM and the expected",
-        "answers come from the same source running on the host, can see them. The",
-        "table is the argument for keeping all three gates.",
+        "are wrong in the same way agree perfectly. Only the gates whose instructions",
+        "were encoded outside this repository can see them: the compiled programs,",
+        "selected and encoded by LLVM and checked against the same source running on",
+        "the host, and the official riscv-tests, written by the RISC-V project and",
+        "encoded by the GNU assembler. The table is the argument for keeping every",
+        "gate: each one misses something another catches.",
         "",
-        "| Mutation | spec_vectors | lockstep | programs |",
-        "| --- | :---: | :---: | :---: |",
+        "| Mutation | " + " | ".join(GATES) + " |",
+        "| --- | " + " | ".join(":---:" for _ in GATES) + " |",
     ]
     for mutation, killed, caught, compiles in results:
         cells = " | ".join("caught" if caught[g] else "-" for g in GATES)

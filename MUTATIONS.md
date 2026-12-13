@@ -1,7 +1,7 @@
 # Mutation evidence
 
 A test that has never been observed failing is decoration. Each mutation
-below was applied to a green tree, the three gates were run separately, and
+below was applied to a green tree, the four gates were run separately, and
 the tree was reverted and rebuilt green afterwards.
 
 Regenerate with `python tools/mutations.py`, which does exactly that and
@@ -12,31 +12,33 @@ rewrites this file.
 The last three are applied to *both* interpreters at once. That is what a
 misreading of the specification looks like rather than a typo, and the
 lockstep comparison is blind to it by construction: two implementations that
-are wrong in the same way agree perfectly. Only the compiled-program gate,
-where the instructions were selected and encoded by LLVM and the expected
-answers come from the same source running on the host, can see them. The
-table is the argument for keeping all three gates.
+are wrong in the same way agree perfectly. Only the gates whose instructions
+were encoded outside this repository can see them: the compiled programs,
+selected and encoded by LLVM and checked against the same source running on
+the host, and the official riscv-tests, written by the RISC-V project and
+encoded by the GNU assembler. The table is the argument for keeping every
+gate: each one misses something another catches.
 
-| Mutation | spec_vectors | lockstep | programs |
-| --- | :---: | :---: | :---: |
-| Arithmetic right shift becomes logical | caught | caught | caught |
-| A shift of 32 or more produces zero instead of wrapping | caught | caught | caught |
-| JALR stops clearing the low bit of its target | caught | - | - |
-| Unsigned comparison becomes signed | caught | caught | caught |
-| Byte loads stop sign-extending | caught | caught | caught |
-| Division by zero returns zero instead of all ones | caught | caught | caught |
-| x0 becomes an ordinary register | caught | caught | caught |
-| BGE becomes a strict comparison | caught | caught | - |
-| Half-word stores write four bytes | - | caught | caught |
-| BOTH interpreters and the test encoder misread the S-type immediate | - | - | caught |
-| BOTH interpreters treat SRAI's shift amount as six bits | - | - | - |
-| BOTH interpreters compute AUIPC from the following instruction | caught | - | caught |
+| Mutation | spec_vectors | lockstep | programs | riscv_tests |
+| --- | :---: | :---: | :---: | :---: |
+| Arithmetic right shift becomes logical | caught | caught | caught | caught |
+| A shift of 32 or more produces zero instead of wrapping | caught | caught | caught | caught |
+| JALR stops clearing the low bit of its target | caught | - | - | - |
+| Unsigned comparison becomes signed | caught | caught | caught | caught |
+| Byte loads stop sign-extending | caught | caught | caught | caught |
+| Division by zero returns zero instead of all ones | caught | caught | caught | caught |
+| x0 becomes an ordinary register | caught | caught | caught | caught |
+| BGE becomes a strict comparison | caught | caught | - | caught |
+| Half-word stores write four bytes | - | caught | caught | caught |
+| BOTH interpreters and the test encoder misread the S-type immediate | - | - | caught | caught |
+| BOTH interpreters treat SRAI's shift amount as six bits | - | - | - | - |
+| BOTH interpreters compute AUIPC from the following instruction | caught | - | caught | caught |
 
 ## Arithmetic right shift becomes logical
 
 - **Why it matters:** The difference only shows on negative values, which is most of the interesting ones.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`, `lockstep`, `programs`
+- **Caught by:** `spec_vectors`, `lockstep`, `programs`, `riscv_tests`
 
 `crates/hartbeat/src/exec.rs`
 
@@ -49,7 +51,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** Shifting by 33 must shift by one. Note that the obvious mutation -- replacing the mask with `wrapping_shl` -- is not a mutation at all, because Rust's `wrapping_shl` masks to the width itself. That one was tried first and survived, for that reason and not because anything was untested.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`, `lockstep`, `programs`
+- **Caught by:** `spec_vectors`, `lockstep`, `programs`, `riscv_tests`
 
 `crates/hartbeat/src/exec.rs`
 
@@ -60,7 +62,7 @@ table is the argument for keeping all three gates.
 
 ## JALR stops clearing the low bit of its target
 
-- **Why it matters:** Every indirect call goes through this, and the bit is only ever set when the offset is odd -- which a compiler does emit.
+- **Why it matters:** Every indirect call goes through this, and the bit is only ever set when the offset is odd -- which a compiler does emit. The official riscv-tests never form an odd target, so only the hand-written case sees this one.
 - **Verdict:** KILLED
 - **Caught by:** `spec_vectors`
 
@@ -75,7 +77,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** SLTU is how unsigned comparisons and carry detection are built.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`, `lockstep`, `programs`
+- **Caught by:** `spec_vectors`, `lockstep`, `programs`, `riscv_tests`
 
 `crates/hartbeat/src/exec.rs`
 
@@ -88,7 +90,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** LB and LBU differ in exactly this and nothing else.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`, `lockstep`, `programs`
+- **Caught by:** `spec_vectors`, `lockstep`, `programs`, `riscv_tests`
 
 `crates/hartbeat/src/exec.rs`
 
@@ -101,7 +103,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** The specification fixes this, and it is the case a guest written in safe Rust can never reach.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`, `lockstep`, `programs`
+- **Caught by:** `spec_vectors`, `lockstep`, `programs`, `riscv_tests`
 
 `crates/hartbeat/src/exec.rs`
 
@@ -118,7 +120,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** x0 reading as zero is the invariant every other instruction assumes. It is enforced in three places here -- the reader, the writer and the state dump -- and removing any one of them changes nothing observable, which is why all three go at once. That redundancy is real and worth knowing about: no test in this repository pins the guard in `set_reg` on its own.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`, `lockstep`, `programs`
+- **Caught by:** `spec_vectors`, `lockstep`, `programs`, `riscv_tests`
 
 `crates/hartbeat/src/hart.rs`
 
@@ -153,7 +155,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** Off by one on the equal case, which is the case loops end on.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`, `lockstep`
+- **Caught by:** `spec_vectors`, `lockstep`, `riscv_tests`
 
 `crates/hartbeat/src/exec.rs`
 
@@ -166,7 +168,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** A store that writes more than it should corrupts a neighbour, which is invisible until something reads it.
 - **Verdict:** KILLED
-- **Caught by:** `lockstep`, `programs`
+- **Caught by:** `lockstep`, `programs`, `riscv_tests`
 
 `crates/hartbeat/src/exec.rs`
 
@@ -179,7 +181,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** The two halves of a store's offset swapped. This is what a misreading of the specification actually looks like: the decoder, the second interpreter and the test encoder all agree with each other and all disagree with the assembler. Only a program encoded outside this repository can see it, which is the whole argument for the compiled-program gate.
 - **Verdict:** KILLED
-- **Caught by:** `programs`
+- **Caught by:** `programs`, `riscv_tests`
 
 `crates/hartbeat/src/decode.rs`
 
@@ -206,7 +208,7 @@ table is the argument for keeping all three gates.
 
 ## BOTH interpreters treat SRAI's shift amount as six bits
 
-- **Why it matters:** An RV64 habit carried into an RV32 decoder. Both interpreters then accept encodings the specification reserves. This one is expected to SURVIVE and is kept for that reason: it changes nothing about any valid program, so no amount of running valid programs can see it, and the two interpreters agree because both were changed. Catching it needs a conformance suite that asserts reserved encodings are refused, which this repository does not have.
+- **Why it matters:** An RV64 habit carried into an RV32 decoder. Both interpreters then accept encodings the specification reserves. This one is expected to SURVIVE and is kept for that reason: it changes nothing about any valid program, so no amount of running valid programs can see it, and the two interpreters agree because both were changed. The official riscv-tests do not catch it either: they check what defined instructions do, not that reserved encodings are refused, and nothing in this repository tests refusal yet.
 - **Verdict:** SURVIVED, NOT PINNED
 
 `crates/hartbeat/src/decode.rs`
@@ -227,7 +229,7 @@ table is the argument for keeping all three gates.
 
 - **Why it matters:** Off by one instruction in the base of every pc-relative address a compiler emits.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`, `programs`
+- **Caught by:** `spec_vectors`, `programs`, `riscv_tests`
 
 `crates/hartbeat/src/exec.rs`
 
