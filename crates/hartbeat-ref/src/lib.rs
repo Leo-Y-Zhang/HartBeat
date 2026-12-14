@@ -1,4 +1,4 @@
-//! A second RV32IM interpreter, written differently on purpose.
+//! A second RV32IMC interpreter, written differently on purpose.
 //!
 //! This crate exists to disagree with `hartbeat`. Two implementations only catch
 //! anything if their mistakes are uncorrelated, so the differences here are
@@ -15,6 +15,12 @@
 //! * **Its own memory.** A byte map rather than a page table. Sharing the memory
 //!   implementation would have made every memory bug invisible to the
 //!   comparison.
+//! * **Compressed instructions executed, not expanded.** `hartbeat` turns each
+//!   16-bit parcel into the 32-bit instruction it stands for. This one executes
+//!   the parcel directly, and gathers its scattered immediates bit by bit from
+//!   tables copied out of the specification's format diagrams, where the other
+//!   crate masks and shifts. A wrong expansion there and a wrong table entry here
+//!   would have to be the same mistake to cancel out.
 //!
 //! What it is *not* is independent of the author. Both were written by the same
 //! person from the same specification, so a misreading of the specification will
@@ -35,6 +41,7 @@ pub enum RefTrap {
 }
 
 /// The reference hart.
+#[derive(Clone)]
 pub struct RefHart {
     pub x: [u32; 32],
     pub pc: u32,
@@ -122,10 +129,14 @@ impl RefHart {
     /// One instruction.
     pub fn step(&mut self) -> Result<(), RefTrap> {
         let pc = self.pc;
-        if pc % 4 != 0 {
+        if pc & 1 != 0 {
             return Err(RefTrap::Misaligned);
         }
-        let w = self.load(pc, 4)?;
+        let first = self.load(pc, 2)?;
+        if first & 3 != 3 {
+            return self.step_c(first, pc);
+        }
+        let w = first | (self.load(pc.wrapping_add(2), 2)? << 16);
 
         let opcode = w & 0x7f;
         let rd = ((w >> 7) & 0x1f) as u8;
@@ -162,9 +173,6 @@ impl RefHart {
             }
             0b1101111 => {
                 let target = (pc as i32).wrapping_add(imm_j) as u32;
-                if target & 3 != 0 {
-                    return Err(RefTrap::Misaligned);
-                }
                 self.set(rd, step4);
                 self.pc = target;
             }
@@ -173,9 +181,6 @@ impl RefHart {
                     return Err(RefTrap::Illegal);
                 }
                 let target = ((va as i32).wrapping_add(imm_i) as u32) & 0xffff_fffe;
-                if target & 3 != 0 {
-                    return Err(RefTrap::Misaligned);
-                }
                 self.set(rd, step4);
                 self.pc = target;
             }
@@ -190,11 +195,7 @@ impl RefHart {
                     _ => return Err(RefTrap::Illegal),
                 };
                 self.pc = if take {
-                    let target = (pc as i32).wrapping_add(imm_b) as u32;
-                    if target & 3 != 0 {
-                        return Err(RefTrap::Misaligned);
-                    }
-                    target
+                    (pc as i32).wrapping_add(imm_b) as u32
                 } else {
                     step4
                 };
@@ -301,6 +302,171 @@ impl RefHart {
             _ => return Err(RefTrap::Illegal),
         }
         Ok(())
+    }
+}
+
+impl RefHart {
+    /// One compressed instruction, executed as itself. `h` is the 16-bit parcel.
+    fn step_c(&mut self, h: u32, pc: u32) -> Result<(), RefTrap> {
+        let quadrant = h & 3;
+        let f3 = h >> 13;
+        let b12 = h & 0x1000 != 0;
+        // Full register fields, and the three-bit ones that name x8 to x15.
+        let r_hi = ((h >> 7) & 0x1f) as u8;
+        let r_lo = ((h >> 2) & 0x1f) as u8;
+        let p_hi = 8 + ((h >> 7) & 7) as u8;
+        let p_lo = 8 + ((h >> 2) & 7) as u8;
+        let step2 = pc.wrapping_add(2);
+        let mut next = step2;
+
+        match (quadrant, f3) {
+            (0, 0) => {
+                let imm = gather(h, ADDI4SPN);
+                if imm == 0 {
+                    return Err(RefTrap::Illegal);
+                }
+                self.set(p_lo, self.get(2).wrapping_add(imm));
+            }
+            (0, 2) => {
+                let v = self.load(self.get(p_hi).wrapping_add(gather(h, LW_SW)), 4)?;
+                self.set(p_lo, v);
+            }
+            (0, 6) => {
+                let addr = self.get(p_hi).wrapping_add(gather(h, LW_SW));
+                self.store(addr, self.get(p_lo), 4)?;
+            }
+            (1, 0) => {
+                let v = self.get(r_hi).wrapping_add(signed(gather(h, CI), 5));
+                self.set(r_hi, v);
+            }
+            (1, 1) => {
+                self.set(1, step2);
+                next = pc.wrapping_add(signed(gather(h, CJ), 11));
+            }
+            (1, 2) => self.set(r_hi, signed(gather(h, CI), 5)),
+            (1, 3) if r_hi == 2 => {
+                let raw = gather(h, ADDI16SP);
+                if raw == 0 {
+                    return Err(RefTrap::Illegal);
+                }
+                self.set(2, self.get(2).wrapping_add(signed(raw, 9)));
+            }
+            (1, 3) => {
+                let raw = gather(h, LUI);
+                if raw == 0 {
+                    return Err(RefTrap::Illegal);
+                }
+                self.set(r_hi, signed(raw, 17));
+            }
+            (1, 4) => {
+                let a = self.get(p_hi);
+                let v = match ((h >> 10) & 3, b12) {
+                    (0, false) => a >> gather(h, CI),
+                    (1, false) => ((a as i32) >> gather(h, CI)) as u32,
+                    (2, _) => a & signed(gather(h, CI), 5),
+                    (3, false) => {
+                        let b = self.get(p_lo);
+                        match (h >> 5) & 3 {
+                            0 => a.wrapping_sub(b),
+                            1 => a ^ b,
+                            2 => a | b,
+                            _ => a & b,
+                        }
+                    }
+                    _ => return Err(RefTrap::Illegal),
+                };
+                self.set(p_hi, v);
+            }
+            (1, 5) => next = pc.wrapping_add(signed(gather(h, CJ), 11)),
+            (1, 6) | (1, 7) => {
+                let zero = self.get(p_hi) == 0;
+                if zero == (f3 == 6) {
+                    next = pc.wrapping_add(signed(gather(h, CB), 8));
+                }
+            }
+            (2, 0) if !b12 => self.set(r_hi, self.get(r_hi) << gather(h, CI)),
+            (2, 2) if r_hi != 0 => {
+                let v = self.load(self.get(2).wrapping_add(gather(h, LWSP)), 4)?;
+                self.set(r_hi, v);
+            }
+            (2, 4) => match (b12, r_hi, r_lo) {
+                (false, 0, 0) => return Err(RefTrap::Illegal),
+                (false, rs1, 0) => next = self.get(rs1) & !1,
+                (false, rd, rs2) => self.set(rd, self.get(rs2)),
+                (true, 0, 0) => return Err(RefTrap::Ebreak),
+                (true, rs1, 0) => {
+                    next = self.get(rs1) & !1;
+                    self.set(1, step2);
+                }
+                (true, rd, rs2) => self.set(rd, self.get(rd).wrapping_add(self.get(rs2))),
+            },
+            (2, 6) => {
+                let addr = self.get(2).wrapping_add(gather(h, SWSP));
+                self.store(addr, self.get(r_lo), 4)?;
+            }
+            _ => return Err(RefTrap::Illegal),
+        }
+        self.pc = next;
+        Ok(())
+    }
+}
+
+// Immediate layouts of the compressed formats, as (bit of the parcel, bit of the
+// immediate) pairs, read off the specification's format diagrams.
+const CI: &[(u32, u32)] = &[(12, 5), (6, 4), (5, 3), (4, 2), (3, 1), (2, 0)];
+const ADDI4SPN: &[(u32, u32)] = &[
+    (12, 5),
+    (11, 4),
+    (10, 9),
+    (9, 8),
+    (8, 7),
+    (7, 6),
+    (6, 2),
+    (5, 3),
+];
+const LW_SW: &[(u32, u32)] = &[(12, 5), (11, 4), (10, 3), (6, 2), (5, 6)];
+const ADDI16SP: &[(u32, u32)] = &[(12, 9), (6, 4), (5, 6), (4, 8), (3, 7), (2, 5)];
+const LUI: &[(u32, u32)] = &[(12, 17), (6, 16), (5, 15), (4, 14), (3, 13), (2, 12)];
+const CJ: &[(u32, u32)] = &[
+    (12, 11),
+    (11, 4),
+    (10, 9),
+    (9, 8),
+    (8, 10),
+    (7, 6),
+    (6, 7),
+    (5, 3),
+    (4, 2),
+    (3, 1),
+    (2, 5),
+];
+const CB: &[(u32, u32)] = &[
+    (12, 8),
+    (11, 4),
+    (10, 3),
+    (6, 7),
+    (5, 6),
+    (4, 2),
+    (3, 1),
+    (2, 5),
+];
+const LWSP: &[(u32, u32)] = &[(12, 5), (6, 4), (5, 3), (4, 2), (3, 7), (2, 6)];
+const SWSP: &[(u32, u32)] = &[(12, 5), (11, 4), (10, 3), (9, 2), (8, 7), (7, 6)];
+
+/// Collect the immediate's bits from wherever the format scattered them.
+fn gather(h: u32, layout: &[(u32, u32)]) -> u32 {
+    layout
+        .iter()
+        .fold(0, |acc, &(from, to)| acc | (((h >> from) & 1) << to))
+}
+
+/// Sign-extend from `top`, the immediate's highest bit, by filling every bit
+/// above it when it is set.
+fn signed(v: u32, top: u32) -> u32 {
+    if v & (1 << top) != 0 {
+        v | (u32::MAX << top)
+    } else {
+        v
     }
 }
 

@@ -100,3 +100,23 @@ pub fn step_one(program: &[u32], setup: &[(u8, u32)]) -> Hart {
     hart.step().expect("instruction should not trap");
     hart
 }
+
+/// Little-endian bytes of a stream of 16-bit parcels, which is what a program
+/// that mixes compressed and 32-bit instructions is made of.
+pub fn parcels(halves: &[u16]) -> Vec<u8> {
+    halves.iter().flat_map(|h| h.to_le_bytes()).collect()
+}
+
+/// A hart with `code` at `ENTRY` (the rest of that page zero), the data page at
+/// `DATA`, and the given registers preset.
+pub fn hart_with_bytes(code: &[u8], setup: &[(u8, u32)]) -> Hart {
+    let mut hart = Hart::new(ENTRY);
+    let mut page = vec![0u8; 4096];
+    page[..code.len()].copy_from_slice(code);
+    hart.mem.write_slice(ENTRY, &page);
+    hart.mem.write_slice(DATA, &[0u8; 256]);
+    for (reg, value) in setup {
+        hart.set_reg(*reg, *value);
+    }
+    hart
+}

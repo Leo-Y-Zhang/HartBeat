@@ -19,6 +19,11 @@ use hartbeat_ref::{RefHart, RefTrap};
 const CODE_WORDS: usize = 1024;
 const PAGE: usize = 4096;
 
+/// `sp`, which the compressed loads and stores address through. It is held back
+/// as a data pointer, like the three below, so that `c.lwsp`, `c.swsp` and the
+/// pointers `c.addi4spn` derives from it land in the data page.
+const SP: u32 = 2;
+
 /// The two crates report traps in their own vocabularies. This is the only
 /// place they are related, and it is deliberately coarse: what matters is that
 /// both stopped for the same *reason*, not that they formatted it alike.
@@ -74,10 +79,14 @@ const DATA_PTR_B: u32 = 31;
 /// higher rate would just end runs early.
 fn random_instruction(rng: &mut Rng) -> u32 {
     if rng.below(64) == 0 {
-        return rng.next_u32();
+        // Fully random, but still a 32-bit encoding: a parcel ending in 11.
+        return rng.next_u32() | 0b11;
     }
     // Never a destination, so the pointer registers survive the whole run.
-    let rd = rng.below(CODE_PTR);
+    let rd = match rng.below(CODE_PTR) {
+        2 => 0,
+        r => r,
+    };
     let rs1 = rng.below(32);
     let rs2 = rng.below(32);
     match rng.below(9) {
@@ -138,6 +147,147 @@ fn random_instruction(rng: &mut Rng) -> u32 {
     }
 }
 
+/// One random but mostly-legal compressed instruction, from the C extension's
+/// formats, with the same care as the 32-bit generator: the pointer registers and
+/// `sp` are never written (except by `c.addi16sp`, rarely), loads and stores go
+/// through `sp` or through x8-x15, which `c.addi4spn` points into the data page,
+/// and jumps stay inside the code page. One parcel in sixty-four is noise.
+fn random_compressed(rng: &mut Rng) -> u16 {
+    if rng.below(64) == 0 {
+        // Fully random, but still a compressed parcel: low bits not 11.
+        let noise = rng.next_u32() & 0xffff;
+        return (if noise & 3 == 3 { noise & !1 } else { noise }) as u16;
+    }
+    let rd = match rng.below(CODE_PTR) {
+        2 => 1,
+        r => r,
+    };
+    let p = rng.below(8); // x8 + p
+    let q = rng.below(8);
+    let imm6 = rng.below(64);
+    let ci = |f3: u32, r: u32, imm: u32, op: u32| {
+        (f3 << 13) | (((imm >> 5) & 1) << 12) | (r << 7) | ((imm & 0x1f) << 2) | op
+    };
+    let enc = match rng.below(16) {
+        // c.addi4spn: x8 + p = sp + a multiple of four, at most 1020.
+        0 => {
+            let imm = (1 + rng.below(255)) << 2;
+            ((imm >> 4) & 3) << 11
+                | ((imm >> 6) & 0xf) << 7
+                | ((imm >> 2) & 1) << 6
+                | ((imm >> 3) & 1) << 5
+                | p << 2
+        }
+        // c.lw / c.sw through x8 + p, offset 0..124.
+        1 | 2 => {
+            let off = rng.below(32);
+            let f3 = if rng.below(2) == 0 { 0b010 } else { 0b110 };
+            (f3 << 13)
+                | ((off >> 1) & 7) << 10
+                | (p << 7)
+                | (off & 1) << 6
+                | ((off >> 4) & 1) << 5
+                | q << 2
+        }
+        3 => ci(0b000, rd, imm6, 0b01), // c.addi (rd 0: c.nop or a HINT)
+        4 => ci(0b010, rd, imm6, 0b01), // c.li
+        5 => ci(0b011, if rd == 2 { 1 } else { rd }, imm6.max(1), 0b01), // c.lui
+        6 => {
+            // c.srli, c.srai, c.andi on x8 + p
+            let sub = rng.below(3);
+            let b12 = if sub == 2 { (imm6 >> 5) << 12 } else { 0 };
+            (0b100 << 13) | b12 | sub << 10 | p << 7 | (imm6 & 0x1f) << 2 | 0b01
+        }
+        7 => (0b100 << 13) | 0b011 << 10 | p << 7 | rng.below(4) << 5 | q << 2 | 0b01, // c.sub/xor/or/and
+        8 => ci(0b000, rd, imm6 & 0x1f, 0b10),                                         // c.slli
+        // c.lwsp / c.swsp through sp, offset 0..252.
+        9 => {
+            let off = rng.below(64);
+            let r = rd.max(1);
+            (0b010 << 13)
+                | ((off >> 3) & 1) << 12
+                | r << 7
+                | (off & 7) << 4
+                | ((off >> 4) & 3) << 2
+                | 0b10
+        }
+        10 => {
+            let off = rng.below(64);
+            (0b110 << 13) | (off & 0xf) << 9 | ((off >> 4) & 3) << 7 | rng.below(32) << 2 | 0b10
+        }
+        11 => (0b100 << 13) | rd.max(1) << 7 | rng.below(31).wrapping_add(1) << 2 | 0b10, // c.mv
+        12 => (0b100 << 13) | 1 << 12 | rd.max(1) << 7 | rng.below(31).wrapping_add(1) << 2 | 0b10, // c.add
+        // Jumps and branches, staying inside the code page; jr/jalr through the
+        // code pointer.
+        13 => {
+            let off = ((rng.below(128) as i32) - 64) * 2;
+            let f3 = [0b001u32, 0b101][rng.below(2) as usize]; // c.jal, c.j
+            (f3 << 13) | cj_bits(off as u32) | 0b01
+        }
+        14 => {
+            let off = ((rng.below(64) as i32) - 32) * 2;
+            let f3 = [0b110u32, 0b111][rng.below(2) as usize]; // c.beqz, c.bnez
+            (f3 << 13) | cb_bits(off as u32) | p << 7 | 0b01
+        }
+        _ => {
+            if rng.below(8) == 0 {
+                // c.addi16sp by at most 32 either way, so sp drifts slowly.
+                let n = [1u32, 2, 0x3f, 0x3e][rng.below(4) as usize]; // 16, 32, -16, -32
+                let imm = n << 4;
+                (0b011 << 13)
+                    | ((imm >> 9) & 1) << 12
+                    | 2 << 7
+                    | ((imm >> 4) & 1) << 6
+                    | ((imm >> 6) & 1) << 5
+                    | ((imm >> 7) & 3) << 3
+                    | ((imm >> 5) & 1) << 2
+                    | 0b01
+            } else {
+                let link = rng.below(2);
+                (0b100 << 13) | link << 12 | CODE_PTR << 7 | 0b10 // c.jr / c.jalr x29
+            }
+        }
+    };
+    enc as u16
+}
+
+/// The CJ immediate layout, written out here only to generate offsets; the
+/// constants in `tests/spec_vectors.rs` come from LLVM.
+fn cj_bits(off: u32) -> u32 {
+    ((off >> 11) & 1) << 12
+        | ((off >> 4) & 1) << 11
+        | ((off >> 8) & 3) << 9
+        | ((off >> 10) & 1) << 8
+        | ((off >> 6) & 1) << 7
+        | ((off >> 7) & 1) << 6
+        | ((off >> 1) & 7) << 3
+        | ((off >> 5) & 1) << 2
+}
+
+/// The CB (branch) immediate layout, likewise only for generating offsets.
+fn cb_bits(off: u32) -> u32 {
+    ((off >> 8) & 1) << 12
+        | ((off >> 3) & 3) << 10
+        | ((off >> 6) & 3) << 5
+        | ((off >> 1) & 3) << 3
+        | ((off >> 5) & 1) << 2
+}
+
+/// A code page of mixed 16- and 32-bit instructions. A 32-bit instruction may
+/// start two bytes into a word, as it may in a real RV32IMC program.
+fn random_code(rng: &mut Rng) -> Vec<u8> {
+    let mut code = Vec::with_capacity(PAGE);
+    while code.len() + 4 <= PAGE {
+        if rng.below(2) == 0 {
+            code.extend_from_slice(&random_compressed(rng).to_le_bytes());
+        } else {
+            code.extend_from_slice(&random_instruction(rng).to_le_bytes());
+        }
+    }
+    code.resize(PAGE, 0);
+    code
+}
+
 /// Where a load or store points.
 ///
 /// Usually one of the two data pointers with a word-aligned offset, so the
@@ -176,6 +326,14 @@ fn random_regs(rng: &mut Rng) -> [u32; 32] {
     regs[CODE_PTR as usize] = ENTRY + (CODE_WORDS as u32 / 2) * 4;
     regs[DATA_PTR_A as usize] = DATA + PAGE as u32 / 4;
     regs[DATA_PTR_B as usize] = DATA + PAGE as u32 / 2;
+    // Low enough that sp + 1020 + 124 (c.addi4spn's largest offset plus c.lw's)
+    // and sp + 252 (c.swsp's) stay inside the page.
+    regs[SP as usize] = DATA + PAGE as u32 / 4;
+    // x8 to x15, the registers the other compressed loads and stores name, start
+    // out as data pointers too. Unlike sp they are ordinary destinations.
+    for slot in regs.iter_mut().skip(8).take(8) {
+        *slot = DATA + rng.below(512) * 4;
+    }
     regs
 }
 
@@ -191,11 +349,9 @@ struct Pair {
 /// allocating pages and the other individual bytes. Without that, a load just
 /// past the program would fault in one and not the other, and the harness would
 /// report a divergence that is really a difference in allocation granularity.
-fn build(program: &[u32], regs: [u32; 32], data: &[u8]) -> Pair {
+fn build(program: &[u8], regs: [u32; 32], data: &[u8]) -> Pair {
     let mut code = vec![0u8; PAGE];
-    for (i, word) in program.iter().enumerate() {
-        code[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
-    }
+    code[..program.len()].copy_from_slice(program);
 
     let mut primary = Hart::new(ENTRY);
     primary.mem.write_slice(ENTRY, &code);
@@ -218,7 +374,19 @@ fn build(program: &[u32], regs: [u32; 32], data: &[u8]) -> Pair {
 fn lockstep(pair: &mut Pair, budget: usize) -> Result<usize, String> {
     for step in 0..budget {
         let pc = pair.primary.pc;
-        let word = pair.primary.mem.read(pc, 4, pc).unwrap_or(0);
+        // For the report only: the parcel at pc, and the one after it when the
+        // first says the instruction is 32 bits long.
+        let low = pair.primary.mem.read(pc, 2, pc).unwrap_or(0);
+        let word = if low & 3 == 3 {
+            low | (pair
+                .primary
+                .mem
+                .read(pc.wrapping_add(2), 2, pc)
+                .unwrap_or(0)
+                << 16)
+        } else {
+            low
+        };
 
         let a = pair.primary.step();
         let b = pair.reference.step();
@@ -288,11 +456,11 @@ fn compare_memory(pair: &Pair) -> Result<(), String> {
 
 #[test]
 fn trapping_steps_still_compare_registers_and_pc() {
-    let mut pair = build(&[0], [0; 32], &[0; PAGE]);
+    let mut pair = build(&[0; 4], [0; 32], &[0; PAGE]);
     pair.reference.set(1, 1);
     assert!(lockstep(&mut pair, 1).unwrap_err().contains("x1 diverged"));
 
-    let mut pair = build(&[0], [0; 32], &[0; PAGE]);
+    let mut pair = build(&[0; 4], [0; 32], &[0; PAGE]);
     pair.reference.pc += 4;
     assert!(lockstep(&mut pair, 1).unwrap_err().contains("pc diverged"));
 }
@@ -304,9 +472,7 @@ fn run_campaign(seed_base: u64, programs: usize, budget: usize) -> (usize, usize
             .wrapping_add(case as u64)
             .wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut rng = Rng::new(seed);
-        let program: Vec<u32> = (0..CODE_WORDS)
-            .map(|_| random_instruction(&mut rng))
-            .collect();
+        let program = random_code(&mut rng);
         let regs = random_regs(&mut rng);
         let mut data = vec![0u8; PAGE];
         for byte in data.iter_mut() {
@@ -361,7 +527,13 @@ fn fully_random_words_agree_on_legality() {
     let mut legal = 0usize;
     for _ in 0..200_000 {
         let word = rng.next_u32();
-        let primary = hartbeat::decode(word).is_some();
+        // A word whose low two bits are not 11 is a compressed parcel followed by
+        // another; the hart only ever looks at the first.
+        let primary = if word & 3 == 3 {
+            hartbeat::decode(word).is_some()
+        } else {
+            hartbeat::decode_compressed(word as u16).is_some()
+        };
         // The reference has no decoder to ask, so it is asked the only way it
         // can be: put the word in front of it and see whether it refuses.
         let mut hart = RefHart::new(ENTRY);
@@ -379,4 +551,116 @@ fn fully_random_words_agree_on_legality() {
     }
     println!("{legal} legal, {illegal} illegal encodings agreed on");
     assert!(legal > 1000, "the sample found almost no legal encodings");
+}
+
+/// Legal compressed encodings in RV32C, counted from the RVC opcode map rather
+/// than from either decoder. Per (quadrant, funct3):
+///
+/// | row | legal | why |
+/// | --- | ---: | --- |
+/// | 0 000 c.addi4spn | 2,040 | 8 registers x 255 nonzero immediates |
+/// | 0 010 c.lw, 0 110 c.sw | 2 x 2,048 | every field value |
+/// | 0 001, 011, 100, 101, 111 | 0 | FP loads/stores, reserved |
+/// | 1 000 c.addi/c.nop, 001 c.jal, 010 c.li | 3 x 2,048 | HINTs included |
+/// | 1 011 c.addi16sp, c.lui | 63 + 31 x 63 | a zero immediate is reserved |
+/// | 1 100 shifts | 256 + 256 | shamt[5] set is custom space on RV32 |
+/// | 1 100 c.andi | 512 | |
+/// | 1 100 c.sub/xor/or/and | 256 | bit 12 set: RV64 and reserved |
+/// | 1 101 c.j, 110 c.beqz, 111 c.bnez | 3 x 2,048 | |
+/// | 2 000 c.slli | 1,024 | shamt[5] clear |
+/// | 2 010 c.lwsp | 31 x 64 | rd = x0 reserved |
+/// | 2 100 c.jr, c.mv | 31 + 32 x 31 | c.jr x0 reserved |
+/// | 2 100 c.ebreak, c.jalr, c.add | 1 + 31 + 32 x 31 | |
+/// | 2 110 c.swsp | 2,048 | |
+/// | 2 001, 011, 101, 111 | 0 | FP |
+const RV32C_LEGAL: usize = 6_136 + 15_584 + 7_103;
+
+/// Every one of the 49,152 compressed encodings, not a sample. Both interpreters
+/// must agree on which are legal; the count must match the opcode map's; and
+/// every legal one is executed on both, from the same state, with registers,
+/// `pc`, any trap and any stored bytes compared. This is the test of refusal the
+/// 32-bit side cannot have (four billion encodings), done exhaustively where it
+/// can be.
+#[test]
+fn every_compressed_encoding_agrees_and_the_count_is_the_specifications() {
+    let mut rng = Rng::new(0xc0de_c0de);
+    let mut regs = random_regs(&mut rng);
+    // Every register a compressed load or store can address through points into
+    // the data page, so the memory forms run rather than fault.
+    regs[SP as usize] = DATA + 512;
+    for (i, slot) in regs.iter_mut().enumerate().skip(8).take(8) {
+        *slot = DATA + 64 * i as u32;
+    }
+    let mut data = vec![0u8; PAGE];
+    for byte in data.iter_mut() {
+        *byte = rng.next_u32() as u8;
+    }
+    let template = build(&[], regs, &data);
+
+    let mut legal = 0usize;
+    for half in 0..=0xffffu32 {
+        if half & 3 == 3 {
+            continue;
+        }
+        let is_legal = hartbeat::decode_compressed(half as u16).is_some();
+        // The reference has no decoder: it is asked by stepping a bare hart, where
+        // a legal load can only fault, never be illegal.
+        let ref_legal = {
+            let mut probe = RefHart::new(ENTRY);
+            probe.write_bytes(ENTRY, &(half as u16).to_le_bytes());
+            !matches!(probe.step(), Err(RefTrap::Illegal))
+        };
+        assert_eq!(
+            is_legal, ref_legal,
+            "parcel {half:#06x}: primary says legal={is_legal}, reference says legal={ref_legal}"
+        );
+        if !is_legal {
+            continue;
+        }
+        legal += 1;
+        let mut pair = Pair {
+            primary: template.primary.clone(),
+            reference: template.reference.clone(),
+        };
+        pair.primary
+            .mem
+            .write_slice(ENTRY, &(half as u16).to_le_bytes());
+        pair.reference
+            .write_bytes(ENTRY, &(half as u16).to_le_bytes());
+        if let Err(why) = lockstep(&mut pair, 1) {
+            panic!("parcel {half:#06x}: {why}");
+        }
+        let (q, f3) = (half & 3, half >> 13);
+        if (q, f3) == (0, 0b110) || (q, f3) == (2, 0b110) {
+            if let Err(why) = compare_memory(&pair) {
+                panic!("parcel {half:#06x}: {why}");
+            }
+        }
+    }
+    assert_eq!(
+        legal, RV32C_LEGAL,
+        "the decoders accept {legal} compressed encodings; the RVC opcode map has {RV32C_LEGAL}"
+    );
+}
+
+/// The generated programs really do mix the two lengths. Without this a
+/// generator bug could quietly turn the campaign back into a 32-bit one.
+#[test]
+fn generated_programs_execute_both_lengths() {
+    let (mut steps, mut compressed) = (0u64, 0u64);
+    for case in 0..50u64 {
+        let mut rng = Rng::new(0x1e57_0000 + case);
+        let program = random_code(&mut rng);
+        let regs = random_regs(&mut rng);
+        let mut pair = build(&program, regs, &[0u8; PAGE]);
+        lockstep(&mut pair, 2000).expect("the two agree");
+        steps += pair.primary.steps();
+        compressed += pair.primary.compressed_steps();
+    }
+    let share = compressed as f64 / steps.max(1) as f64;
+    assert!(
+        (0.2..0.8).contains(&share),
+        "{compressed} of {steps} executed instructions were compressed ({:.0}%)",
+        share * 100.0
+    );
 }

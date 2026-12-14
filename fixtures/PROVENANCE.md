@@ -1,10 +1,13 @@
 # The guest images
 
-Five freestanding RV32IM programs, compiled from `guests/` by `rustc` through
-LLVM for `riscv32im-unknown-none-elf`. Rebuild them with:
+Five freestanding programs, compiled from `guests/` by `rustc` through LLVM
+twice: for `riscv32im-unknown-none-elf` into this directory, and for
+`riscv32imc-unknown-none-elf` into `rv32imc/`, where LLVM also chooses which
+instructions to compress and encodes them. The `rv32imc/` images were built with
+`rustc` 1.100.1. Rebuild them all with:
 
 ```
-rustup target add riscv32im-unknown-none-elf
+rustup target add riscv32im-unknown-none-elf riscv32imc-unknown-none-elf
 tools/build-guests.sh
 ```
 
@@ -23,6 +26,12 @@ source and runs the tests again against the fresh ones.
 | `sort.elf` | Insertion sort over 32 words: nested loops, a data-dependent branch, and computed addresses interacting. |
 | `control.elf` | A Collatz stopping time, a nested loop whose trip count comes from the input, and a walk over the input's bits. |
 
+`crates/hartbeat/tests/programs.rs` runs both builds of each program on the same
+inputs and requires the same output page from each, and that output to match the
+host's. It also requires more than a third of the instructions each `rv32imc/`
+image retires to be compressed, so the second run cannot quietly be a copy of the
+first.
+
 ## Why these are the tests that count
 
 Everywhere else in this repository the instruction words were chosen and encoded
@@ -31,7 +40,8 @@ be invisible: the decoder, the second interpreter and the test encoder would all
 agree with each other and all be wrong. Here the instruction selection and the
 encoding are LLVM's, and the expected answers come from compiling the *same
 source file* — `guests/src/algorithms.rs` — for the host and running it on real
-hardware.
+hardware. The same holds for the C extension: the compressed instructions in
+`rv32imc/` were chosen and encoded by LLVM, not by anything here.
 
 `MUTATIONS.md` shows that this is not a theoretical concern. Making the decoder,
 the reference interpreter and the test encoder misread the S-type immediate in

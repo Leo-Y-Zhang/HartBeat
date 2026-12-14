@@ -30,9 +30,31 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(format!("{name}.elf"))
 }
 
-/// Load a guest, seed its inputs, run it to `ebreak`, and return its output
-/// page.
+/// Run a guest twice -- the RV32IM image, and the same source built for RV32IMC,
+/// where LLVM chose and encoded the compressed instructions -- and require the
+/// two output pages to be identical. The caller compares the result with the
+/// host, so both builds are checked against real hardware.
 fn run_guest(name: &str, inputs: &[u32]) -> Vec<u32> {
+    let (out, _) = run_image(name, inputs);
+    let (out_c, hart_c) = run_image(&format!("rv32imc/{name}"), inputs);
+    assert_eq!(
+        out, out_c,
+        "{name}: the RV32IMC build and the RV32IM build disagree"
+    );
+    // A guest that ran almost no compressed instructions would make the second
+    // run a copy of the first. LLVM compresses most of these programs.
+    assert!(
+        hart_c.compressed_steps() * 3 > hart_c.steps(),
+        "{name}: only {} of {} instructions in the RV32IMC image were compressed",
+        hart_c.compressed_steps(),
+        hart_c.steps()
+    );
+    out
+}
+
+/// Load one image, seed its inputs, run it to `ebreak`, and return its output
+/// page and the hart.
+fn run_image(name: &str, inputs: &[u32]) -> (Vec<u32>, Hart) {
     let path = fixture(name);
     let bytes = std::fs::read(&path)
         .unwrap_or_else(|e| panic!("{}: {e} (run tools/build-guests.sh)", path.display()));
@@ -64,9 +86,10 @@ fn run_guest(name: &str, inputs: &[u32]) -> Vec<u32> {
         ),
     }
 
-    (0..64)
+    let out = (0..64)
         .map(|i| hart.mem.read(OUT_BASE + i * 4, 4, 0).expect("output page"))
-        .collect()
+        .collect();
+    (out, hart)
 }
 
 #[test]

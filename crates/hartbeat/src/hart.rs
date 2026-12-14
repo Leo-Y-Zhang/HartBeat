@@ -1,6 +1,6 @@
 //! The hart: architectural state, and one instruction's worth of progress.
 
-use crate::decode::decode;
+use crate::decode::{decode, decode_compressed};
 use crate::exec::execute;
 use crate::mem::Memory;
 use crate::trap::Trap;
@@ -21,6 +21,7 @@ pub struct Hart {
     pub pc: u32,
     pub mem: Memory,
     steps: u64,
+    compressed: u64,
 }
 
 impl Hart {
@@ -30,6 +31,7 @@ impl Hart {
             pc: entry,
             mem: Memory::new(),
             steps: 0,
+            compressed: 0,
         }
     }
 
@@ -65,20 +67,41 @@ impl Hart {
         self.steps
     }
 
+    /// How many of those steps were compressed (16-bit) instructions. Lets a
+    /// test show that a program built with the C extension really exercised it.
+    pub fn compressed_steps(&self) -> u64 {
+        self.compressed
+    }
+
     /// Fetch, decode, execute. `pc` is advanced by the executor, because jumps
     /// and branches need to overwrite rather than adjust it.
+    ///
+    /// Instructions are fetched as 16-bit parcels (IALIGN = 16). A parcel whose
+    /// low two bits are `11` is the first half of a 32-bit instruction, which
+    /// need only be two-byte aligned and may straddle a page boundary, so its
+    /// second half is fetched separately; any other parcel is a compressed
+    /// instruction on its own.
     pub fn step(&mut self) -> Result<(), Trap> {
         let pc = self.pc;
-        if pc % 4 != 0 {
+        if pc % 2 != 0 {
             return Err(Trap::MisalignedAccess {
                 pc,
                 addr: pc,
-                width: 4,
+                width: 2,
             });
         }
-        let word = self.mem.read(pc, 4, pc)?;
-        let instr = decode(word).ok_or(Trap::IllegalInstruction { pc, word })?;
-        execute(self, instr)?;
+        let low = self.mem.read(pc, 2, pc)?;
+        if low & 0b11 == 0b11 {
+            let high = self.mem.read(pc.wrapping_add(2), 2, pc)?;
+            let word = low | (high << 16);
+            let instr = decode(word).ok_or(Trap::IllegalInstruction { pc, word })?;
+            execute(self, instr, 4)?;
+        } else {
+            let instr =
+                decode_compressed(low as u16).ok_or(Trap::IllegalInstruction { pc, word: low })?;
+            execute(self, instr, 2)?;
+            self.compressed += 1;
+        }
         self.steps += 1;
         Ok(())
     }

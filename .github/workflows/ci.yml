@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal
-      - run: rustup target add riscv32im-unknown-none-elf
+      - run: rustup target add riscv32im-unknown-none-elf riscv32imc-unknown-none-elf
 
       # The committed images are what the tests normally run. This rebuilds them
       # from source with the runner's toolchain and runs the tests against the
@@ -88,8 +88,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal
 
-      # Breaks the emulator twelve ways on hardware that is not the author's and
-      # fails if the result differs from what is committed.
+      # Breaks the emulator seventeen ways on hardware that is not the author's
+      # and fails if the result differs from what is committed.
       - run: python3 tools/mutations.py
       - name: The committed evidence must match
         run: git diff --exit-code -- MUTATIONS.md

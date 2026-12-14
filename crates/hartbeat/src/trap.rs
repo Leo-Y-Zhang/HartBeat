@@ -5,9 +5,11 @@ use core::fmt;
 /// A synchronous exception. The hart stops; the caller decides what that means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trap {
-    /// The word at `pc` is not an instruction this hart implements.
+    /// The instruction at `pc` is not one this hart implements. For a
+    /// compressed encoding, `word` is the 16-bit parcel.
     IllegalInstruction { pc: u32, word: u32 },
-    /// A load or store whose address is not naturally aligned.
+    /// A load or store whose address is not naturally aligned, or a fetch from an
+    /// odd `pc` (`width` 2: instructions need only two-byte alignment).
     ///
     /// The base ISA permits a hart to handle these in hardware; this one refuses
     /// them, which is the stricter of the two allowed behaviours and is what the

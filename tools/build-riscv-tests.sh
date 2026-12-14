@@ -20,12 +20,14 @@ set -eu
 RISCV_TESTS_REPO=https://github.com/riscv-software-src/riscv-tests.git
 RISCV_TESTS_COMMIT=61d7d4863db26c864aeeb84c8381b614b762085e
 
-# Every rv32ui and rv32um test except fence_i and ma_data, which test behaviour
-# HartBeat leaves out on purpose (fixtures/riscv-tests/PROVENANCE.md says why).
+# Every rv32ui, rv32um and rv32uc test except fence_i and ma_data, which test
+# behaviour HartBeat leaves out on purpose (fixtures/riscv-tests/PROVENANCE.md
+# says why).
 RV32UI="simple add addi and andi auipc beq bge bgeu blt bltu bne fence jal jalr
 lb lbu lh lhu lw ld_st lui or ori sb sh sw st_ld sll slli slt slti sltiu sltu
 sra srai srl srli sub xor xori"
 RV32UM="div divu mul mulh mulhsu mulhu rem remu"
+RV32UC="rvc"
 
 CC=${RISCV_GCC:-riscv64-unknown-elf-gcc}
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -60,5 +62,8 @@ build() {
 }
 for name in $RV32UI; do build rv32ui rv32i "$name"; done
 for name in $RV32UM; do build rv32um rv32im "$name"; done
+# rvc.S turns compressed encoding on itself (.option rvc) around each case and
+# keeps it off elsewhere, as riscv-tests' own build does with -march=rv32g.
+for name in $RV32UC; do build rv32uc rv32i "$name"; done
 
 echo "$built images written to fixtures/riscv-tests/ with $("$CC" --version | head -n 1)"

@@ -5,8 +5,9 @@ edition = "2021"
 license = "MIT"
 publish = false
 
-# Freestanding RV32IM programs. Built by tools/build-guests.sh for the
-# riscv32im-unknown-none-elf target; not part of the host workspace.
+# Freestanding programs. Built by tools/build-guests.sh for the
+# riscv32im-unknown-none-elf and riscv32imc-unknown-none-elf targets; not part
+# of the host workspace.
 
 [[bin]]
 name = "arith"
