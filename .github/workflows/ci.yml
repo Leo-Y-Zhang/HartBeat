@@ -91,9 +91,6 @@ jobs:
       # Breaks the emulator seventeen ways on hardware that is not the author's
       # and fails if the result differs from what is committed.
       - run: python3 tools/mutations.py
-      # TEMPORARY, removed before merge: the regenerated evidence, to commit it.
-      - name: Print the regenerated evidence (temporary)
-        run: base64 -w0 MUTATIONS.md; echo
       - name: The committed evidence must match
         run: git diff --exit-code -- MUTATIONS.md
 

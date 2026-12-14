@@ -7,11 +7,8 @@ caught it, and reverts.
 The interesting column is which gate fired. The mutations named BOTH are
 applied to both interpreters at once, which is what a misreading of the
 specification would look like -- the lockstep comparison is blind to those by
-construction, and only checks that hold something from outside this repository
-can see them: the compiled programs and the official riscv-tests, encoded by
-LLVM and the GNU assembler; the compressed spec vectors, whose encodings are
-LLVM's; and the count of legal compressed encodings, taken from the
-specification's tables.
+construction, and only checks that hold something from outside the
+interpreters can see them. MUTATIONS.md says which.
 
     python tools/mutations.py
 """
@@ -234,7 +231,12 @@ MUTATIONS = [
         ],
         why="The RV32IM rule carried over. With the C extension a 32-bit "
             "instruction may start at any even address, and one that follows an "
-            "odd number of compressed instructions does.",
+            "odd number of compressed instructions does. The lockstep gate "
+            "notices only through its checks on the generated programs "
+            "themselves, not through the comparison: the two interpreters agree, "
+            "trapping at the same place, but the programs now run about 34 "
+            "instructions each instead of about 200, and the campaign requires "
+            "more than 100.",
     ),
 ]
 
@@ -357,14 +359,15 @@ def main():
         "what a misreading of the specification looks like rather than a typo, and the",
         "lockstep comparison is blind to it by construction: two implementations that",
         "are wrong in the same way agree perfectly. Only checks that hold something",
-        "from outside this repository can see them: the compiled programs, selected",
+        "from outside the interpreters can see them: the compiled programs, selected",
         "and encoded by LLVM and checked against the same source running on the host;",
         "the official riscv-tests, written by the RISC-V project and encoded by the",
-        "GNU assembler; the compressed spec vectors, whose encodings are LLVM's; and,",
-        "in the lockstep gate, the count of legal compressed encodings, which is taken",
-        "from the specification's tables rather than from either interpreter. The",
-        "table is the argument for keeping every gate: each one misses something",
-        "another catches.",
+        "GNU assembler; the spec vectors, whose expected values are worked out by hand",
+        "from the specification and whose compressed encodings are LLVM's; and the",
+        "lockstep gate's checks that are not comparisons, the count of legal",
+        "compressed encodings taken from the specification's tables and the check",
+        "that generated programs run long enough to mean something. The table is the",
+        "argument for keeping every gate: each one misses something another catches.",
         "",
         "| Mutation | " + " | ".join(GATES) + " |",
         "| --- | " + " | ".join(":---:" for _ in GATES) + " |",

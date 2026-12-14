@@ -10,7 +10,7 @@ use hartbeat::{elf, Hart, Stop, Trap};
 fn usage() -> &'static str {
     "usage: hartbeat <program.elf> [--steps N] [--dump-regs]\n\
      \n\
-     Runs an RV32IM program. Exit 0 if it halted at ecall or ebreak, 1 if it\n\
+     Runs an RV32IMC program. Exit 0 if it halted at ecall or ebreak, 1 if it\n\
      trapped, 2 if the input could not be read or the budget ran out."
 }
 

@@ -1,6 +1,6 @@
 # HartBeat
 
-An RV32IM interpreter in Rust, and — the part that is actually the point — four
+An RV32IMC interpreter in Rust, and — the part that is actually the point — four
 independent ways of checking that it is right.
 
 A hart is what RISC-V calls a hardware thread. Writing one that runs a compiled
@@ -8,12 +8,13 @@ program is a weekend; being able to say why you believe it is correct is the
 work, because an emulator that is subtly wrong runs almost everything perfectly
 and then quietly produces a wrong answer.
 
-48 instructions: the RV32I base integer set and the M extension. No dependencies
-outside the standard library.
+The RV32I base integer set and the M extension, 48 instructions, and the 27
+compressed 16-bit instructions of the C extension that RV32 has without floating
+point. No dependencies outside the standard library.
 
 ## How it is checked
 
-**1. Hand-written cases from the specification.** 30 of them, chosen because they
+**1. Hand-written cases from the specification.** 54 of them, chosen because they
 are where a plausible implementation differs from the specified one: arithmetic
 versus logical shift, signed versus unsigned comparison, shift amounts masked to
 five bits, `jalr` clearing the low bit of its target, division by zero returning
@@ -21,26 +22,50 @@ all ones rather than trapping, `i32::MIN / -1` staying at the minimum. Code that
 runs correctly on ordinary programs can be wrong about every one of these,
 because ordinary programs rarely divide by zero.
 
-**2. Lockstep against a second interpreter.** `hartbeat-ref` is a second RV32IM
+For the C extension the parcels are not encoded by anything in this repository.
+Each one for a defined instruction is a constant that LLVM's assembler produced
+from its mnemonic, so an expansion that misreads a format cannot be matched by a
+test encoder that misreads it the same way. These cases pin the scaling and sign
+extension of every compressed immediate, jumps and branches at both ends of their
+range and with a single offset bit set, `c.jal` and `c.jalr` linking pc + 2, a
+32-bit instruction at a two-byte boundary, straddling a page and faulting on its
+second half, and the refusal of 23 reserved compressed encodings and of the RV32
+shifts with bit 5 of the amount set. The reserved encodings and the hints, which
+no assembler emits, are worked out by hand from the specification's tables.
+
+**2. Lockstep against a second interpreter.** `hartbeat-ref` is a second RV32IMC
 implementation written to be *unlike* the first: no decode step at all, fields
 pulled out of the word at the point of use, immediates derived by arithmetic
 shift rather than mask-and-extend, and its own byte-map memory instead of a page
-table. The two run generated programs one instruction at a time and the whole
-architectural state — 32 registers, the pc and trap cause — is compared after
-every step, including trapping steps, with the data page compared afterwards as
-well. A divergence is reported at the instruction that caused it:
+table. Where the first expands each compressed parcel into the 32-bit
+instruction it stands for, the second executes the parcel itself, gathering each
+scattered immediate bit by bit from tables copied out of the specification's
+format diagrams. The two run generated programs one instruction at a time and the
+whole architectural state — 32 registers, the pc and trap cause — is compared
+after every step, including trapping steps, with the data page compared
+afterwards as well. A divergence is reported at the instruction that caused it:
 
 ```
 step 2: pc 0x80000008 word 0x41535133: x2 diverged, primary 0xffffffff reference 0x001fffff
 ```
 
-**400 generated programs**, a second campaign on a different seed, and **200,000
-random words** on which both must agree about what is not an instruction.
+**400 generated programs**, mixing compressed and 32-bit instructions so that
+32-bit ones also start at two-byte boundaries, a second campaign on a different
+seed, and **200,000 random words** on which both must agree about what is not an
+instruction. The compressed encodings need no sampling: **all 49,152** are put to
+both interpreters, which must agree on every one, execute every legal one
+identically, and accept exactly **28,823**, the number counted from the
+specification's opcode tables (`lockstep.rs` derives it). That number comes
+from the specification rather than from the other interpreter, so two
+interpreters that share a misreading cannot pass it together.
 
 **3. Real programs compiled by LLVM.** Five freestanding Rust programs are
-compiled for `riscv32im-unknown-none-elf`, loaded from ELF, and run. The expected
-answers for `arith`, `sort` and `control` come from compiling *the same source
-file* for the host and running it on real hardware. `guests/src/algorithms.rs` is
+compiled for `riscv32im-unknown-none-elf`, loaded from ELF, and run. Each is also
+compiled for `riscv32imc-unknown-none-elf`, where LLVM chooses which instructions
+to compress (38% to 67% of those retired on the test inputs) and encodes them,
+and that build must produce the same output. The expected answers for `arith`,
+`sort` and `control` come from compiling *the same source file* for the host and
+running it on real hardware. `guests/src/algorithms.rs` is
 `include!`d into those three guest images and the test. `memops` uses hand-derived
 expectations for access widths and sign extension; `muldiv` uses host arithmetic
 with explicit specification cases for division by zero and signed overflow.
@@ -53,12 +78,14 @@ about RISC-V instruction encoding: LLVM chose the instructions and encoded them;
 for the three shared-source guests, the host answer comes from a different
 machine entirely.
 
-**4. The official RISC-V tests.** The rv32ui and rv32um suites from
+**4. The official RISC-V tests.** The rv32ui, rv32um and rv32uc suites from
 [riscv-tests](https://github.com/riscv-software-src/riscv-tests), the RISC-V
 project's own ISA tests, pinned to one commit and built with the GNU toolchain:
-**49 programs, every one passing**, each checking an instruction case by case and
-reporting through `tohost` in the standard way. Neither the programs, nor their
-expected values, nor their encodings come from this repository. Two of the 51 are
+**50 programs, every one passing**, each checking an instruction case by case and
+reporting through `tohost` in the standard way. rv32uc is a single program,
+`rvc`, which runs the compressed instructions case by case and fetches a 32-bit
+instruction across a page boundary. Neither the programs, nor their expected
+values, nor their encodings come from this repository. Two of the 52 are
 left out on purpose, because they test behaviour HartBeat declines: `fence_i`
 (it rejects `fence.i` rather than pretend to support it) and `ma_data` (it traps on
 misaligned loads and stores, which the base ISA allows). The suite's usual start-up
@@ -68,38 +95,55 @@ minimal environment of their own, `conformance/env/`;
 
 ## Does any of it work?
 
-`MUTATIONS.md` records twelve deliberate breakages, the four gates run separately,
-and which of them noticed. **Eleven of twelve killed.** The gates overlap on
-purpose, and the table is the argument for keeping all of them, because each one
-misses something another catches:
+`MUTATIONS.md` records seventeen deliberate breakages, the four gates run
+separately, and which of them noticed. **All seventeen are killed.** The gates
+overlap on purpose, and the table is the argument for keeping all of them, because
+each one misses something another catches:
 
 | Mutation | spec vectors | lockstep | programs | riscv-tests |
 | --- | :---: | :---: | :---: | :---: |
-| `jalr` stops clearing the low bit of its target | **caught** | - | - | - |
 | Half-word stores write four bytes | - | **caught** | **caught** | **caught** |
 | Both interpreters *and* the test encoder misread the S-type immediate | - | - | **caught** | **caught** |
+| Both interpreters *and* the test encoder swap bits 6 and 7 of the `c.j` offset | **caught** | - | - | - |
+| Both interpreters accept `c.addi4spn` with a zero immediate | **caught** | **caught** | - | - |
+| `jalr` stops clearing the low bit of its target | **caught** | **caught** | - | - |
 
-The third row is the one worth staring at. Making the decoder, the second
+The second row is the one worth staring at. Making the decoder, the second
 interpreter and the test encoder misread a store's offset in the same way — a
 misreading, not a typo — passed the original 28 specification cases and a quarter
 of a million lockstep instructions without a murmur. The compiled programs catch it
 immediately, because LLVM did not make the same mistake, and so do the official
-tests, which the GNU assembler encoded. The first row is the opposite lesson: the
-official suite never jumps to an odd address, so only one hand-written case notices
-when `jalr` stops clearing the low bit.
+tests, which the GNU assembler encoded.
 
-The survivor is recorded too: widening `srai`'s shift amount to six bits, an RV64
-habit, makes both interpreters accept encodings the specification reserves. It
-changes nothing about any valid program, so no amount of running valid programs
-can see it, and the two interpreters agree because both were changed. The official
-tests do not catch it either: they check what defined instructions do, not that
-reserved encodings are refused. Catching it needs tests of refusal, which this
-repository does not have yet.
+The third row is the same kind of mistake in the C extension, with the opposite
+result. The specification lays the `c.j` offset out as
+`imm[11|4|9:8|10|6|7|3:1|5]`, and reading bits 6 and 7 in order is the natural
+slip. Neither the compiled programs nor the official tests notice it. Two spec
+vectors do, `c.j 64` and `c.j 128`, because each sets a single offset bit and
+LLVM's assembler, not this repository, encoded them. The vectors at the two ends
+of the jump range cannot see it: every offset bit in them is equal.
+
+The fourth row is a test of refusal. The all-zero parcel is a reserved
+`c.addi4spn`, so that running into zeroed memory traps at once. Accepting it
+changes nothing about any valid program, and the two interpreters agree because
+both were changed. The reserved-encoding vectors catch it, and so does the pass
+over every compressed encoding, which then counts eight more legal encodings than
+the specification has.
+
+The last row used to be caught by one hand-written case alone, because the
+official suite never jumps to an odd address. The lockstep gate now catches it
+too: the pass over every compressed encoding executes `c.jr` and `c.jalr` through
+every register, some of them holding odd values.
+
+The first version's one survivor is now killed: widening `srai`'s shift amount to
+six bits, an RV64 habit, makes both interpreters accept encodings the
+specification reserves, which changes nothing about any valid program. The spec
+vectors now check that those encodings are refused, and nothing else catches it.
 
 ## Running it
 
 ```
-cargo test --release              # 44 tests
+cargo test --release              # 71 tests
 ```
 
 The generated programs and the mutation campaign are reproducible from their
@@ -121,15 +165,16 @@ by `cargo test`.
 
 - **Privileged anything.** No CSRs, no traps to a handler, no interrupts, no
   virtual memory. A trap stops the hart and tells the caller why.
-- **Compressed or floating point.** No C extension, no F or D. Encodings outside
-  RV32IM are rejected rather than approximated, including `fence.i` and the CSR
-  instructions, because accepting them as no-ops would let a program that depends
-  on them appear to work.
-- **Tests of refusal.** The official suite checks what defined instructions do.
-  Nothing here checks that every reserved encoding is refused, which is why the
-  mutation above survives, and that is the next thing to add. The privileged
-  suites (rv32mi, rv32si) are not run, because there is nothing privileged for
-  them to test.
+- **Floating point.** No F or D, so the compressed floating-point loads and
+  stores are refused too. Encodings outside RV32IMC are rejected rather than
+  approximated, including `fence.i` and the CSR instructions, because accepting
+  them as no-ops would let a program that depends on them appear to work.
+- **Exhaustive refusal of 32-bit encodings.** Every compressed encoding is
+  checked against the count the specification gives. The four billion 32-bit
+  ones are sampled, with hand-written cases for the reserved shift encodings,
+  and the official suite checks only what defined instructions do. The
+  privileged suites (rv32mi, rv32si) are not run, because there is nothing
+  privileged for them to test.
 - **Speed.** A plain match interpreter with a `BTreeMap` page table. It is written
   to be read and compared against, not to be fast.
 - **Verified anything.** These are tests, not proofs. For the other approach —
@@ -143,18 +188,19 @@ by `cargo test`.
 | `crates/hartbeat/src/` | The interpreter: decode, execute, memory, traps, ELF loader, CLI |
 | `crates/hartbeat-ref/` | The second interpreter, written differently on purpose |
 | `crates/hartbeat/tests/spec_vectors.rs` | The hand-written specification cases |
-| `crates/hartbeat/tests/lockstep.rs` | Generated programs, compared instruction by instruction |
+| `crates/hartbeat/tests/lockstep.rs` | Generated programs, compared instruction by instruction, and every compressed encoding |
 | `crates/hartbeat/tests/programs.rs` | The compiled guests, checked against the host or specification |
 | `crates/hartbeat/tests/elf_loader.rs` | What the loader refuses |
-| `crates/hartbeat/tests/riscv_tests.rs` | The official rv32ui and rv32um suites, run to their `tohost` verdict |
+| `crates/hartbeat/tests/riscv_tests.rs` | The official rv32ui, rv32um and rv32uc suites, run to their `tohost` verdict |
 | `guests/` | The freestanding Rust programs and their shared algorithms |
 | `fixtures/` | The compiled guest images, with provenance |
+| `fixtures/rv32imc/` | The same guests compiled with the C extension |
 | `fixtures/riscv-tests/` | The built official test images, with provenance and riscv-tests' licence |
 | `conformance/env/` | The minimal environment the official tests are built against |
 | `tools/build-riscv-tests.sh` | Rebuilds those images from riscv-tests at the pinned commit |
-| `tools/mutations.py` | Breaks the emulator twelve ways and records which gates noticed |
+| `tools/mutations.py` | Breaks the emulator seventeen ways and records which gates noticed |
 
-1,354 lines of implementation, 1,355 lines of tests.
+1,800 lines of implementation, 2,126 lines of tests.
 
 ## Licence
 

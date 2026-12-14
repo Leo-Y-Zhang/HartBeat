@@ -25,6 +25,9 @@ runner's `riscv64-unknown-elf-gcc` 14.2.0, the same script and flags, and
 around each case and leaves it off everywhere else, which is also how
 riscv-tests' own build, with `-march=rv32g`, produces it. The committed bytes
 have SHA-256 `e1ff8d54b3f87d6b8427052c56439f3cc61558c8c238a2f723d6ad74209e5dff`.
+The CI toolchain does not reproduce its own bytes from one run to the next, so
+the hash identifies what is committed rather than what a rebuild gives; as for
+the other images, only the verdicts have to match.
 
 ## What differs from riscv-tests' own build
 
