@@ -334,3 +334,272 @@ pub fn decode(word: u32) -> Option<Instr> {
         _ => None,
     }
 }
+
+// ---------------------------------------------------------------- compressed (C)
+//
+// A 16-bit parcel whose low two bits are not `11` is a compressed instruction.
+// Each one is defined as an expansion to a 32-bit instruction, and that is how
+// it is decoded here: to the same `Instr` the expansion would decode to, so the
+// executor has no compressed cases of its own. The reference interpreter does
+// the opposite -- it executes compressed parcels directly, with its immediates
+// gathered bit by bit from tables -- so a mistake in an expansion here has
+// nothing to correspond to there.
+
+/// `rd'`, `rs1'` and `rs2'`: three-bit fields naming x8 to x15.
+#[inline]
+fn creg(half: u32, at: u32) -> u8 {
+    (8 + ((half >> at) & 0x7)) as u8
+}
+
+/// `rd`/`rs1` in bits 11..7 and `rs2` in bits 6..2: full register fields.
+#[inline]
+fn c_rd(half: u32) -> u8 {
+    ((half >> 7) & 0x1f) as u8
+}
+#[inline]
+fn c_rs2(half: u32) -> u8 {
+    ((half >> 2) & 0x1f) as u8
+}
+
+/// CI-format six-bit immediate: `imm[5]` from bit 12, `imm[4:0]` from 6..2.
+#[inline]
+fn c_imm6(half: u32) -> u32 {
+    ((half >> 7) & 0x20) | ((half >> 2) & 0x1f)
+}
+
+/// `c.addi4spn`: `nzuimm[5:4|9:6|2|3]` from 12..5.
+#[inline]
+fn c_addi4spn_imm(half: u32) -> u32 {
+    ((half >> 7) & 0x30) | ((half >> 1) & 0x3c0) | ((half >> 4) & 0x4) | ((half >> 2) & 0x8)
+}
+
+/// `c.lw`/`c.sw`: `offset[5:3]` from 12..10, `offset[2|6]` from 6..5.
+#[inline]
+fn c_lw_offset(half: u32) -> i32 {
+    (((half >> 7) & 0x38) | ((half >> 4) & 0x4) | ((half << 1) & 0x40)) as i32
+}
+
+/// `c.addi16sp`: `nzimm[9]` from 12, `nzimm[4|6|8:7|5]` from 6..2.
+#[inline]
+fn c_addi16sp_imm(half: u32) -> u32 {
+    ((half >> 3) & 0x200)
+        | ((half >> 2) & 0x10)
+        | ((half << 1) & 0x40)
+        | ((half << 4) & 0x180)
+        | ((half << 3) & 0x20)
+}
+
+/// `c.j`/`c.jal`: `offset[11|4|9:8|10|6|7|3:1|5]` from 12..2.
+#[inline]
+fn c_j_offset(half: u32) -> i32 {
+    let bits = ((half >> 1) & 0x800)
+        | ((half >> 7) & 0x10)
+        | ((half >> 1) & 0x300)
+        | ((half << 2) & 0x400)
+        | ((half >> 1) & 0x40)
+        | ((half << 1) & 0x80)
+        | ((half >> 2) & 0xe)
+        | ((half << 3) & 0x20);
+    sext(bits, 12)
+}
+
+/// `c.beqz`/`c.bnez`: `offset[8|4:3]` from 12..10, `offset[7:6|2:1|5]` from 6..2.
+#[inline]
+fn c_b_offset(half: u32) -> i32 {
+    let bits = ((half >> 4) & 0x100)
+        | ((half >> 7) & 0x18)
+        | ((half << 1) & 0xc0)
+        | ((half >> 2) & 0x6)
+        | ((half << 3) & 0x20);
+    sext(bits, 9)
+}
+
+/// `c.lwsp`: `offset[5]` from 12, `offset[4:2|7:6]` from 6..2.
+#[inline]
+fn c_lwsp_offset(half: u32) -> i32 {
+    (((half >> 7) & 0x20) | ((half >> 2) & 0x1c) | ((half << 4) & 0xc0)) as i32
+}
+
+/// `c.swsp`: `offset[5:2|7:6]` from 12..7.
+#[inline]
+fn c_swsp_offset(half: u32) -> i32 {
+    (((half >> 7) & 0x3c) | ((half >> 1) & 0xc0)) as i32
+}
+
+/// Decode one compressed parcel to the instruction it expands to. `None` means
+/// the encoding is reserved, belongs to an extension this hart does not have
+/// (F, D, the RV64-only forms, Zcb), or is the all-zero parcel, which the
+/// specification defines as illegal.
+///
+/// HINT encodings -- `c.li x0, imm`, `c.addi rd, 0`, a shift by zero and the
+/// like -- are not refused: the specification makes them no-ops, and their
+/// expansions are exactly that.
+pub fn decode_compressed(half: u16) -> Option<Instr> {
+    let h = half as u32;
+    let funct3 = h >> 13;
+    let bit12 = (h >> 12) & 1;
+    match (h & 0b11, funct3) {
+        // Quadrant 0.
+        (0b00, 0b000) => {
+            let imm = c_addi4spn_imm(h);
+            if imm == 0 {
+                return None; // includes the all-zero parcel
+            }
+            Some(Instr::OpImm {
+                op: AluOp::Add,
+                rd: creg(h, 2),
+                rs1: 2,
+                imm: imm as i32,
+            })
+        }
+        (0b00, 0b010) => Some(Instr::Load {
+            op: LoadOp::W,
+            rd: creg(h, 2),
+            rs1: creg(h, 7),
+            imm: c_lw_offset(h),
+        }),
+        (0b00, 0b110) => Some(Instr::Store {
+            op: StoreOp::W,
+            rs1: creg(h, 7),
+            rs2: creg(h, 2),
+            imm: c_lw_offset(h),
+        }),
+
+        // Quadrant 1.
+        (0b01, 0b000) => Some(Instr::OpImm {
+            op: AluOp::Add,
+            rd: c_rd(h),
+            rs1: c_rd(h),
+            imm: sext(c_imm6(h), 6),
+        }),
+        (0b01, 0b001) => Some(Instr::Jal {
+            rd: 1,
+            imm: c_j_offset(h),
+        }),
+        (0b01, 0b010) => Some(Instr::OpImm {
+            op: AluOp::Add,
+            rd: c_rd(h),
+            rs1: 0,
+            imm: sext(c_imm6(h), 6),
+        }),
+        (0b01, 0b011) if c_rd(h) == 2 => {
+            let imm = c_addi16sp_imm(h);
+            if imm == 0 {
+                return None;
+            }
+            Some(Instr::OpImm {
+                op: AluOp::Add,
+                rd: 2,
+                rs1: 2,
+                imm: sext(imm, 10),
+            })
+        }
+        (0b01, 0b011) => {
+            let imm6 = c_imm6(h);
+            if imm6 == 0 {
+                return None;
+            }
+            Some(Instr::Lui {
+                rd: c_rd(h),
+                imm: (sext(imm6, 6) as u32) << 12,
+            })
+        }
+        (0b01, 0b100) => {
+            let rd = creg(h, 7);
+            match (h >> 10) & 0b11 {
+                // On RV32 a shift amount with bit 5 set is reserved for custom
+                // extensions; this hart has none.
+                0b00 if bit12 == 0 => Some(Instr::OpImm {
+                    op: AluOp::Srl,
+                    rd,
+                    rs1: rd,
+                    imm: c_imm6(h) as i32,
+                }),
+                0b01 if bit12 == 0 => Some(Instr::OpImm {
+                    op: AluOp::Sra,
+                    rd,
+                    rs1: rd,
+                    imm: c_imm6(h) as i32,
+                }),
+                0b10 => Some(Instr::OpImm {
+                    op: AluOp::And,
+                    rd,
+                    rs1: rd,
+                    imm: sext(c_imm6(h), 6),
+                }),
+                // bit 12 set: c.subw and c.addw (RV64 only), then reserved.
+                0b11 if bit12 == 0 => {
+                    let op = match (h >> 5) & 0b11 {
+                        0b00 => AluOp::Sub,
+                        0b01 => AluOp::Xor,
+                        0b10 => AluOp::Or,
+                        _ => AluOp::And,
+                    };
+                    Some(Instr::Op {
+                        op,
+                        rd,
+                        rs1: rd,
+                        rs2: creg(h, 2),
+                    })
+                }
+                _ => None,
+            }
+        }
+        (0b01, 0b101) => Some(Instr::Jal {
+            rd: 0,
+            imm: c_j_offset(h),
+        }),
+        (0b01, 0b110) => Some(Instr::Branch {
+            op: BranchOp::Eq,
+            rs1: creg(h, 7),
+            rs2: 0,
+            imm: c_b_offset(h),
+        }),
+        (0b01, 0b111) => Some(Instr::Branch {
+            op: BranchOp::Ne,
+            rs1: creg(h, 7),
+            rs2: 0,
+            imm: c_b_offset(h),
+        }),
+
+        // Quadrant 2.
+        (0b10, 0b000) if bit12 == 0 => Some(Instr::OpImm {
+            op: AluOp::Sll,
+            rd: c_rd(h),
+            rs1: c_rd(h),
+            imm: c_imm6(h) as i32,
+        }),
+        (0b10, 0b010) if c_rd(h) != 0 => Some(Instr::Load {
+            op: LoadOp::W,
+            rd: c_rd(h),
+            rs1: 2,
+            imm: c_lwsp_offset(h),
+        }),
+        (0b10, 0b100) => match (bit12, c_rd(h), c_rs2(h)) {
+            (0, 0, 0) => None, // c.jr x0
+            (0, rs1, 0) => Some(Instr::Jalr { rd: 0, rs1, imm: 0 }),
+            (0, rd, rs2) => Some(Instr::Op {
+                op: AluOp::Add,
+                rd,
+                rs1: 0,
+                rs2,
+            }),
+            (_, 0, 0) => Some(Instr::Ebreak),
+            (_, rs1, 0) => Some(Instr::Jalr { rd: 1, rs1, imm: 0 }),
+            (_, rd, rs2) => Some(Instr::Op {
+                op: AluOp::Add,
+                rd,
+                rs1: rd,
+                rs2,
+            }),
+        },
+        (0b10, 0b110) => Some(Instr::Store {
+            op: StoreOp::W,
+            rs1: 2,
+            rs2: c_rs2(h),
+            imm: c_swsp_offset(h),
+        }),
+
+        _ => None,
+    }
+}

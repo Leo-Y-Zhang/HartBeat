@@ -1,4 +1,4 @@
-//! HartBeat: an RV32IM interpreter.
+//! HartBeat: an RV32IMC interpreter.
 //!
 //! The interpreter is the substrate. What the repository is actually about is
 //! how it is checked: every instruction is executed twice, by this crate and by
@@ -12,7 +12,7 @@ pub mod hart;
 pub mod mem;
 pub mod trap;
 
-pub use decode::{decode, AluOp, BranchOp, Instr, LoadOp, MulOp, StoreOp};
+pub use decode::{decode, decode_compressed, AluOp, BranchOp, Instr, LoadOp, MulOp, StoreOp};
 pub use hart::{Hart, Stop};
 pub use mem::Memory;
 pub use trap::Trap;

@@ -1,6 +1,6 @@
 //! The official RISC-V ISA tests, run on the emulator.
 //!
-//! These are the rv32ui and rv32um suites from riscv-software-src/riscv-tests,
+//! These are the rv32ui, rv32um and rv32uc suites from riscv-software-src/riscv-tests,
 //! built by `tools/build-riscv-tests.sh` against `conformance/env/` (see
 //! `fixtures/riscv-tests/PROVENANCE.md`). Nothing in them was written for this
 //! project: the test programs and their expected values are the RISC-V
@@ -26,6 +26,11 @@ const RV32UI: &[&str] = &[
 const RV32UM: &[&str] = &[
     "div", "divu", "mul", "mulh", "mulhsu", "mulhu", "rem", "remu",
 ];
+
+/// One program, `rvc`, but it is the suite: every RV32C instruction's corner
+/// cases, and a 32-bit instruction fetched across a page boundary from a
+/// two-byte-aligned address.
+const RV32UC: &[&str] = &["rvc"];
 
 fn dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/riscv-tests")
@@ -136,6 +141,11 @@ fn rv32um() {
     run_suite("rv32um", RV32UM);
 }
 
+#[test]
+fn rv32uc() {
+    run_suite("rv32uc", RV32UC);
+}
+
 /// The lists above and the images on disk must match, so that a test cannot
 /// drop out of the run by being missing from either.
 #[test]
@@ -156,6 +166,7 @@ fn every_image_is_run() {
         .iter()
         .map(|n| format!("rv32ui-{n}.elf"))
         .chain(RV32UM.iter().map(|n| format!("rv32um-{n}.elf")))
+        .chain(RV32UC.iter().map(|n| format!("rv32uc-{n}.elf")))
         .collect();
     listed.sort();
     assert_eq!(on_disk, listed);

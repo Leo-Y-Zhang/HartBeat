@@ -2,8 +2,15 @@
 //!
 //! `pc` is advanced here rather than by the caller, because jumps and branches
 //! need to replace it rather than adjust it, and a design where the caller adds
-//! four afterwards has to special-case exactly the instructions most likely to
-//! be wrong.
+//! the length afterwards has to special-case exactly the instructions most
+//! likely to be wrong.
+//!
+//! With the C extension there are no misaligned control-transfer targets to
+//! check for. IALIGN is 16, every jump and branch immediate is even, and `jalr`
+//! clears bit 0, so every target is on a two-byte boundary; the specification
+//! says as much ("no instructions can raise instruction-address-misaligned
+//! exceptions"). An odd `pc` can only come from outside -- an entry point, or a
+//! caller setting it -- and the fetch in `Hart::step` refuses it.
 
 use crate::decode::{AluOp, BranchOp, Instr, LoadOp, MulOp, StoreOp};
 use crate::hart::Hart;
@@ -92,10 +99,12 @@ fn branch_taken(op: BranchOp, a: u32, b: u32) -> bool {
     }
 }
 
-/// Execute one decoded instruction, including advancing `pc`.
-pub fn execute(hart: &mut Hart, instr: Instr) -> Result<(), Trap> {
+/// Execute one decoded instruction, including advancing `pc`. `len` is the
+/// length of the encoding it came from, 4 or 2: it is where the next instruction
+/// starts, and what `jal` and `jalr` link.
+pub fn execute(hart: &mut Hart, instr: Instr, len: u32) -> Result<(), Trap> {
     let pc = hart.pc;
-    let next = pc.wrapping_add(4);
+    let next = pc.wrapping_add(len);
 
     match instr {
         Instr::Lui { rd, imm } => {
@@ -107,42 +116,19 @@ pub fn execute(hart: &mut Hart, instr: Instr) -> Result<(), Trap> {
             hart.pc = next;
         }
         Instr::Jal { rd, imm } => {
-            let target = pc.wrapping_add(imm as u32);
-            if target % 4 != 0 {
-                return Err(Trap::MisalignedAccess {
-                    pc,
-                    addr: target,
-                    width: 4,
-                });
-            }
             hart.set_reg(rd, next);
-            hart.pc = target;
+            hart.pc = pc.wrapping_add(imm as u32);
         }
         Instr::Jalr { rd, rs1, imm } => {
             // The target is computed before rd is written, because they can be
             // the same register.
             let target = hart.reg(rs1).wrapping_add(imm as u32) & !1;
-            if target % 4 != 0 {
-                return Err(Trap::MisalignedAccess {
-                    pc,
-                    addr: target,
-                    width: 4,
-                });
-            }
             hart.set_reg(rd, next);
             hart.pc = target;
         }
         Instr::Branch { op, rs1, rs2, imm } => {
             hart.pc = if branch_taken(op, hart.reg(rs1), hart.reg(rs2)) {
-                let target = pc.wrapping_add(imm as u32);
-                if target % 4 != 0 {
-                    return Err(Trap::MisalignedAccess {
-                        pc,
-                        addr: target,
-                        width: 4,
-                    });
-                }
-                target
+                pc.wrapping_add(imm as u32)
             } else {
                 next
             };

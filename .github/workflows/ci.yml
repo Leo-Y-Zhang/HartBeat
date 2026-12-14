@@ -45,7 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal
-      - run: rustup target add riscv32im-unknown-none-elf
+      - run: rustup target add riscv32im-unknown-none-elf riscv32imc-unknown-none-elf
 
       # The committed images are what the tests normally run. This rebuilds them
       # from source with the runner's toolchain and runs the tests against the
@@ -76,6 +76,12 @@ jobs:
       # suites against the fresh ones. A different assembler may lay out the
       # bytes differently, so only the verdicts have to match.
       - run: sh tools/build-riscv-tests.sh
+      # TEMPORARY, removed before merge: the rv32uc image, so it can be committed
+      # as built by this toolchain (there is no RISC-V GNU toolchain locally).
+      - name: Print the rv32uc image (temporary)
+        run: |
+          sha256sum fixtures/riscv-tests/rv32uc-rvc.elf
+          base64 -w0 fixtures/riscv-tests/rv32uc-rvc.elf; echo
       - run: cargo test --release --test riscv_tests
       - name: Report whether the rebuild changed the images
         run: git diff --stat -- fixtures/riscv-tests/ || true
