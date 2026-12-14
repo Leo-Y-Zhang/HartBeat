@@ -1,10 +1,11 @@
 //! Sparse memory.
 //!
 //! A 32-bit address space is four gigabytes and a guest touches a few pages of
-//! it, so pages are allocated on first write and a read of an untouched page is
-//! an access fault rather than a zero. That choice is deliberate: a guest that
-//! reads uninitialised memory has a bug, and silently returning zero would hide
-//! it behind plausible-looking output.
+//! it, so only the pages the loader or the harness creates exist (the program,
+//! its inputs and outputs, the stack). A guest read or write of any other page is
+//! an access fault, not a zero and not a new page. That choice is deliberate: a
+//! guest that touches memory it was never given has a bug, and silently returning
+//! zero or allocating would hide it behind plausible-looking output.
 
 use std::collections::BTreeMap;
 
