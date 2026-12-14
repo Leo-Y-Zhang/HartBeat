@@ -580,12 +580,18 @@ fn c_sub_xor_or_and() {
     assert_eq!(c1(0x8ce9, s).reg(S1), 4, "c.and s1, a0");
 }
 
+// The ends of a jump's range have every offset bit equal, so they cannot tell
+// two offset bits apart; the one-bit offsets below can. The C formats scatter
+// their offsets more than any other, bits 6 and 7 of C.J crossing over.
+
 #[test]
 fn c_j_reaches_both_ends_of_its_range_and_links_nothing() {
     for (half, target) in [
         (0xb001u16, ENTRY.wrapping_sub(2048)), // c.j -2048
         (0xaffd, ENTRY + 2046),                // c.j 2046
         (0xbffd, ENTRY - 2),                   // c.j -2
+        (0xa081, ENTRY + 64),                  // c.j 64
+        (0xa041, ENTRY + 128),                 // c.j 128
     ] {
         let hart = c1(half, &[(RA, 0x1111)]);
         assert_eq!(hart.pc, target, "{half:#06x}");
@@ -603,6 +609,7 @@ fn c_jal_links_pc_plus_two() {
         "the next instruction is two bytes on"
     );
     assert_eq!(c1(0x2ffd, &[]).pc, ENTRY + 2046); // c.jal 2046
+    assert_eq!(c1(0x37c1, &[]).pc, ENTRY - 64); // c.jal -64
 }
 
 #[test]
@@ -614,6 +621,9 @@ fn c_beqz_and_c_bnez_reach_both_ends_and_fall_through_by_two() {
     assert_eq!(c1(0xf101, &[(A0, 1)]).pc, back, "c.bnez a0, -256 taken");
     assert_eq!(c1(0xf101, &[(A0, 0)]).pc, ENTRY + 2, "c.bnez not taken");
     assert_eq!(c1(0xed7d, &[(A0, 5)]).pc, ENTRY + 254, "c.bnez a0, 254");
+    assert_eq!(c1(0xc121, &[(A0, 0)]).pc, ENTRY + 64, "c.beqz a0, 64");
+    assert_eq!(c1(0xc141, &[(A0, 0)]).pc, ENTRY + 128, "c.beqz a0, 128");
+    assert_eq!(c1(0xf161, &[(A0, 1)]).pc, ENTRY - 64, "c.bnez a0, -64");
 }
 
 #[test]

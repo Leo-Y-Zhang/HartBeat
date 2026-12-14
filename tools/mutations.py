@@ -4,11 +4,14 @@ A test that has never been observed failing is decoration. This applies each
 mutation to a green tree, runs the four gates separately, records which of them
 caught it, and reverts.
 
-The interesting column is which gate fired. Three of the mutations are applied to
-*both* interpreters at once, which is what a misreading of the specification
-would look like -- the lockstep comparison is blind to those by construction, and
-only the gates whose instructions were encoded outside this repository (the
-compiled programs and the official riscv-tests) can see them.
+The interesting column is which gate fired. The mutations named BOTH are
+applied to both interpreters at once, which is what a misreading of the
+specification would look like -- the lockstep comparison is blind to those by
+construction, and only checks that hold something from outside this repository
+can see them: the compiled programs and the official riscv-tests, encoded by
+LLVM and the GNU assembler; the compressed spec vectors, whose encodings are
+LLVM's; and the count of legal compressed encodings, taken from the
+specification's tables.
 
     python tools/mutations.py
 """
@@ -29,6 +32,7 @@ HART = "crates/hartbeat/src/hart.rs"
 DECODE = "crates/hartbeat/src/decode.rs"
 REF = "crates/hartbeat-ref/src/lib.rs"
 COMMON = "crates/hartbeat/tests/common/mod.rs"
+LOCKSTEP = "crates/hartbeat/tests/lockstep.rs"
 
 GATES = ["spec_vectors", "lockstep", "programs", "riscv_tests"]
 
@@ -106,6 +110,26 @@ MUTATIONS = [
         why="A store that writes more than it should corrupts a neighbour, which "
             "is invisible until something reads it.",
     ),
+    dict(
+        name="C.SRAI expands to a logical shift",
+        edits=[(DECODE,
+                "                0b01 if bit12 == 0 => Some(Instr::OpImm {\n                    op: AluOp::Sra,",
+                "                0b01 if bit12 == 0 => Some(Instr::OpImm {\n                    op: AluOp::Srl,")],
+        why="The compressed form of the first mutation, in the expansion rather "
+            "than the shifter: C.SRAI and C.SRLI differ in one bit of the parcel "
+            "and in nothing else.",
+    ),
+    dict(
+        name="JALR links pc + 4 even when it was compressed",
+        edits=[(EXEC,
+                "            let target = hart.reg(rs1).wrapping_add(imm as u32) & !1;\n            hart.set_reg(rd, next);",
+                "            let target = hart.reg(rs1).wrapping_add(imm as u32) & !1;\n            hart.set_reg(rd, pc.wrapping_add(4));")],
+        why="C.JALR expands to JALR, and the expansion is right; the return "
+            "address depends on the length of the encoding it came from, which an "
+            "interpreter that only ever had four-byte instructions never had to "
+            "carry. Every call through a function pointer then returns two "
+            "bytes late.",
+    ),
     # --- shared-misreading mutations: applied to both interpreters at once ---
     dict(
         name="BOTH interpreters and the test encoder misread the S-type immediate",
@@ -138,13 +162,13 @@ MUTATIONS = [
              "                    (0b101, f) if f >> 1 == 0b010000 => ((va as i32) >> (((w >> 20) & 0x3f) & 0x1f)) as u32,"),
         ],
         why="An RV64 habit carried into an RV32 decoder. Both interpreters then "
-            "accept encodings the specification reserves. This one is expected to "
-            "SURVIVE and is kept for that reason: it changes nothing about any "
-            "valid program, so no amount of running valid programs can see it, and "
-            "the two interpreters agree because both were changed. The official "
-            "riscv-tests do not catch it either: they check what defined "
-            "instructions do, not that reserved encodings are refused, and "
-            "nothing in this repository tests refusal yet.",
+            "accept encodings the specification reserves. It changes nothing about "
+            "any valid program, so no amount of running valid programs can see it, "
+            "and the two interpreters agree because both were changed. The "
+            "official riscv-tests do not catch it either: they check what defined "
+            "instructions do, not that reserved encodings are refused. It "
+            "survived every gate until the spec vectors began checking that the "
+            "shift encodings with bit 5 of the amount set are refused.",
     ),
     dict(
         name="BOTH interpreters compute AUIPC from the following instruction",
@@ -156,6 +180,61 @@ MUTATIONS = [
         ],
         why="Off by one instruction in the base of every pc-relative address a "
             "compiler emits.",
+    ),
+    dict(
+        name="BOTH interpreters and the test encoder swap bits 6 and 7 of the C.J offset",
+        edits=[
+            (DECODE,
+             "        | ((half >> 1) & 0x40)\n        | ((half << 1) & 0x80)",
+             "        | (half & 0x40)\n        | (half & 0x80)"),
+            (REF,
+             "    (7, 6),\n    (6, 7),\n",
+             "    (7, 7),\n    (6, 6),\n"),
+            (LOCKSTEP,
+             "        | ((off >> 6) & 1) << 7\n        | ((off >> 7) & 1) << 6",
+             "        | ((off >> 6) & 1) << 6\n        | ((off >> 7) & 1) << 7"),
+        ],
+        why="The specification lays the C.J offset out as "
+            "`imm[11|4|9:8|10|6|7|3:1|5]`, with bits 6 and 7 the other way round "
+            "from their neighbours. Reading them in order is the natural "
+            "misreading, and here it is the same mistake in all three places, so "
+            "the lockstep comparison and the encoding census agree throughout. "
+            "The jump vectors with a single offset bit set see it, because LLVM "
+            "encoded them; the ones at the ends of the range, with every bit "
+            "equal, cannot.",
+    ),
+    dict(
+        name="BOTH interpreters accept C.ADDI4SPN with a zero immediate",
+        edits=[
+            (DECODE,
+             "            let imm = c_addi4spn_imm(h);\n            if imm == 0 {\n                return None; // includes the all-zero parcel\n            }\n",
+             "            let imm = c_addi4spn_imm(h);\n"),
+            (REF,
+             "                let imm = gather(h, ADDI4SPN);\n                if imm == 0 {\n                    return Err(RefTrap::Illegal);\n                }\n",
+             "                let imm = gather(h, ADDI4SPN);\n"),
+        ],
+        why="The all-zero parcel is a C.ADDI4SPN with a zero immediate, and the "
+            "specification reserves it so that running into zeroed memory traps "
+            "at once instead of executing. Accepting it changes nothing about any "
+            "valid program, so the compiled programs and the official tests "
+            "cannot see it, and the two interpreters agree because both were "
+            "changed. The refusal vectors catch it, and so does the census of "
+            "legal compressed encodings, which then counts eight more than the "
+            "specification allows.",
+    ),
+    dict(
+        name="BOTH interpreters require 32-bit instructions to be four-byte aligned",
+        edits=[
+            (HART,
+             "        if low & 0b11 == 0b11 {\n            let high",
+             "        if low & 0b11 == 0b11 {\n            if pc % 4 != 0 {\n                return Err(Trap::MisalignedAccess { pc, addr: pc, width: 4 });\n            }\n            let high"),
+            (REF,
+             "        let w = first | (self.load(pc.wrapping_add(2), 2)? << 16);",
+             "        if pc & 3 != 0 {\n            return Err(RefTrap::Misaligned);\n        }\n        let w = first | (self.load(pc.wrapping_add(2), 2)? << 16);"),
+        ],
+        why="The RV32IM rule carried over. With the C extension a 32-bit "
+            "instruction may start at any even address, and one that follows an "
+            "odd number of compressed instructions does.",
     ),
 ]
 
@@ -274,15 +353,18 @@ def main():
         "",
         "**{} of {} mutations killed.**".format(killed_count, len(results)),
         "",
-        "The last three are applied to *both* interpreters at once. That is what a",
-        "misreading of the specification looks like rather than a typo, and the",
+        "The mutations named BOTH are applied to both interpreters at once. That is",
+        "what a misreading of the specification looks like rather than a typo, and the",
         "lockstep comparison is blind to it by construction: two implementations that",
-        "are wrong in the same way agree perfectly. Only the gates whose instructions",
-        "were encoded outside this repository can see them: the compiled programs,",
-        "selected and encoded by LLVM and checked against the same source running on",
-        "the host, and the official riscv-tests, written by the RISC-V project and",
-        "encoded by the GNU assembler. The table is the argument for keeping every",
-        "gate: each one misses something another catches.",
+        "are wrong in the same way agree perfectly. Only checks that hold something",
+        "from outside this repository can see them: the compiled programs, selected",
+        "and encoded by LLVM and checked against the same source running on the host;",
+        "the official riscv-tests, written by the RISC-V project and encoded by the",
+        "GNU assembler; the compressed spec vectors, whose encodings are LLVM's; and,",
+        "in the lockstep gate, the count of legal compressed encodings, which is taken",
+        "from the specification's tables rather than from either interpreter. The",
+        "table is the argument for keeping every gate: each one misses something",
+        "another catches.",
         "",
         "| Mutation | " + " | ".join(GATES) + " |",
         "| --- | " + " | ".join(":---:" for _ in GATES) + " |",

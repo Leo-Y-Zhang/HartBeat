@@ -76,12 +76,6 @@ jobs:
       # suites against the fresh ones. A different assembler may lay out the
       # bytes differently, so only the verdicts have to match.
       - run: sh tools/build-riscv-tests.sh
-      # TEMPORARY, removed before merge: the rv32uc image, so it can be committed
-      # as built by this toolchain (there is no RISC-V GNU toolchain locally).
-      - name: Print the rv32uc image (temporary)
-        run: |
-          sha256sum fixtures/riscv-tests/rv32uc-rvc.elf
-          base64 -w0 fixtures/riscv-tests/rv32uc-rvc.elf; echo
       - run: cargo test --release --test riscv_tests
       - name: Report whether the rebuild changed the images
         run: git diff --stat -- fixtures/riscv-tests/ || true
@@ -94,9 +88,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install stable --profile minimal
 
-      # Breaks the emulator twelve ways on hardware that is not the author's and
-      # fails if the result differs from what is committed.
+      # Breaks the emulator seventeen ways on hardware that is not the author's
+      # and fails if the result differs from what is committed.
       - run: python3 tools/mutations.py
+      # TEMPORARY, removed before merge: the regenerated evidence, to commit it.
+      - name: Print the regenerated evidence (temporary)
+        run: base64 -w0 MUTATIONS.md; echo
       - name: The committed evidence must match
         run: git diff --exit-code -- MUTATIONS.md
 
