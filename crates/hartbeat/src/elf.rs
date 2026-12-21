@@ -13,8 +13,11 @@ pub enum ElfError {
     Not32Bit,
     NotLittleEndian,
     NotRiscV,
+    NeedsRelocation,
     Truncated,
+    BadSegment,
     NothingToLoad,
+    EntryNotLoaded,
 }
 
 impl std::fmt::Display for ElfError {
@@ -24,8 +27,11 @@ impl std::fmt::Display for ElfError {
             ElfError::Not32Bit => "not a 32-bit ELF",
             ElfError::NotLittleEndian => "not little-endian",
             ElfError::NotRiscV => "not a RISC-V ELF",
+            ElfError::NeedsRelocation => "position-independent, and nothing here relocates",
             ElfError::Truncated => "truncated",
+            ElfError::BadSegment => "a segment larger in the file than in memory",
             ElfError::NothingToLoad => "no loadable segments",
+            ElfError::EntryNotLoaded => "the entry point is outside every loaded segment",
         };
         f.write_str(text)
     }

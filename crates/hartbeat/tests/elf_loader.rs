@@ -53,3 +53,65 @@ fn an_image_that_loads_nothing_is_refused() {
         "a file whose only segment is not loadable is not a program"
     );
 }
+
+/// One `PT_LOAD` program header.
+fn load_segment(offset: u32, vaddr: u32, filesz: u32, memsz: u32) -> Vec<u8> {
+    [1, offset, vaddr, vaddr, filesz, memsz, 5, 4]
+        .iter()
+        .flat_map(|field: &u32| field.to_le_bytes())
+        .collect()
+}
+
+/// A file with one segment holding a single `ecall`, which runs if it is loaded.
+fn one_segment(e_type: u16, entry: u32, filesz: u32, memsz: u32) -> Vec<u8> {
+    let mut image = header(e_type, entry, 52, 32, 1);
+    image.extend(load_segment(84, 0x8000_0000, filesz, memsz));
+    image.extend_from_slice(&0x0000_0073u32.to_le_bytes());
+    image
+}
+
+/// The images below differ from this one in a single field each.
+#[test]
+fn a_well_formed_image_loads() {
+    let mut mem = Memory::new();
+    let image = one_segment(2, 0x8000_0000, 4, 4);
+    assert_eq!(elf::load(&image, &mut mem), Ok(0x8000_0000));
+}
+
+/// A position-independent image expects its loader to apply relocations, and
+/// this one applies none. Loaded as it stands, the program runs and every
+/// absolute address stored in it is wrong.
+#[test]
+fn a_position_independent_image_is_refused() {
+    let mut mem = Memory::new();
+    let image = one_segment(3, 0x8000_0000, 4, 4); // ET_DYN
+    assert_eq!(
+        elf::load(&image, &mut mem),
+        Err(elf::ElfError::NeedsRelocation)
+    );
+    assert_eq!(mem.mapped_pages(), 0, "nothing should have been mapped");
+}
+
+/// A segment cannot hold more bytes in the file than it has in memory.
+#[test]
+fn a_segment_larger_in_the_file_than_in_memory_is_refused() {
+    let mut mem = Memory::new();
+    let image = one_segment(2, 0x8000_0000, 4, 2);
+    assert_eq!(elf::load(&image, &mut mem), Err(elf::ElfError::BadSegment));
+    assert_eq!(mem.mapped_pages(), 0, "nothing should have been mapped");
+}
+
+/// The other way to reach an entry point nothing was loaded at: there is a
+/// segment, and the entry is not in it.
+#[test]
+fn an_entry_point_outside_every_segment_is_refused() {
+    for entry in [0u32, 0x7fff_fffc, 0x8000_0004] {
+        let mut mem = Memory::new();
+        let image = one_segment(2, entry, 4, 4);
+        assert_eq!(
+            elf::load(&image, &mut mem),
+            Err(elf::ElfError::EntryNotLoaded),
+            "entry {entry:#010x}"
+        );
+    }
+}
