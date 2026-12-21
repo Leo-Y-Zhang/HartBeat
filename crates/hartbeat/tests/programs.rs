@@ -1,9 +1,10 @@
 //! Real programs, compiled by LLVM, run on the emulator, checked against the
 //! same source running natively.
 //!
-//! This is the test that is not circular. Everywhere else in this repository the
-//! instruction words were chosen and encoded by code in this repository, so a
-//! consistent misreading of the specification would be invisible. Here the
+//! This test is not circular. In the lockstep campaign and most of the spec
+//! vectors the instruction words are chosen and encoded by code in this
+//! repository, so a consistent misreading of the specification would be invisible
+//! there. (`riscv_tests.rs` is the other exception.) Here the
 //! instruction selection and the encoding are LLVM's, and the expected answers
 //! come from compiling the identical source for the host and running it on real
 //! hardware. Neither side of that comparison is this project's opinion about

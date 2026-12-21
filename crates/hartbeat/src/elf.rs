@@ -37,6 +37,7 @@ impl std::fmt::Display for ElfError {
     }
 }
 
+const ET_DYN: u16 = 3;
 const EM_RISCV: u16 = 0xf3;
 const PT_LOAD: u32 = 1;
 
@@ -65,6 +66,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, ElfError> {
 /// check passes; the caller would then start a hart at an entry point nothing
 /// was loaded at, and the access fault that follows reads as the program's fault
 /// rather than as the loader having been handed something that is not a program.
+/// An entry point outside every segment ends the same way and is refused too.
 pub fn load(bytes: &[u8], mem: &mut Memory) -> Result<u32, ElfError> {
     if bytes.len() < 52 || &bytes[0..4] != b"\x7fELF" {
         return Err(ElfError::NotElf);
@@ -78,6 +80,11 @@ pub fn load(bytes: &[u8], mem: &mut Memory) -> Result<u32, ElfError> {
     if u16_at(bytes, 18)? != EM_RISCV {
         return Err(ElfError::NotRiscV);
     }
+    // A position-independent image is right only once its relocations have been
+    // applied, and nothing here applies them.
+    if u16_at(bytes, 16)? == ET_DYN {
+        return Err(ElfError::NeedsRelocation);
+    }
 
     let entry = u32_at(bytes, 24)?;
     let phoff = u32_at(bytes, 28)? as usize;
@@ -85,6 +92,7 @@ pub fn load(bytes: &[u8], mem: &mut Memory) -> Result<u32, ElfError> {
     let phnum = u16_at(bytes, 44)? as usize;
 
     let mut loaded = 0usize;
+    let mut entry_loaded = false;
     for i in 0..phnum {
         let base = phoff + i * phentsize;
         if u32_at(bytes, base)? != PT_LOAD {
@@ -94,6 +102,10 @@ pub fn load(bytes: &[u8], mem: &mut Memory) -> Result<u32, ElfError> {
         let vaddr = u32_at(bytes, base + 8)?;
         let filesz = u32_at(bytes, base + 16)? as usize;
         let memsz = u32_at(bytes, base + 20)? as usize;
+        if filesz > memsz {
+            return Err(ElfError::BadSegment);
+        }
+        entry_loaded |= (entry.wrapping_sub(vaddr) as usize) < memsz;
 
         let data = bytes
             .get(offset..offset + filesz)
@@ -114,6 +126,9 @@ pub fn load(bytes: &[u8], mem: &mut Memory) -> Result<u32, ElfError> {
 
     if loaded == 0 {
         return Err(ElfError::NothingToLoad);
+    }
+    if !entry_loaded {
+        return Err(ElfError::EntryNotLoaded);
     }
 
     Ok(entry)

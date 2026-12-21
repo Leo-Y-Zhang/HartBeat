@@ -71,7 +71,7 @@ argument for keeping every gate: each one misses something another catches.
 
 ## JALR stops clearing the low bit of its target
 
-- **Why it matters:** Every indirect call goes through this, and the bit is only ever set when the offset is odd -- which a compiler does emit. The official riscv-tests never form an odd target, so only the hand-written case sees this one.
+- **Why it matters:** Every indirect call goes through this, and the bit is only ever set when the offset is odd -- which a compiler does emit. The compiled guests and the official riscv-tests never form an odd target, so neither sees this one.
 - **Verdict:** KILLED
 - **Caught by:** `spec_vectors`, `lockstep`
 

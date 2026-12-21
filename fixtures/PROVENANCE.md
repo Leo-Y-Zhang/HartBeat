@@ -34,10 +34,10 @@ first.
 
 ## Why these are the tests that count
 
-Everywhere else in this repository the instruction words were chosen and encoded
-by code in this repository, so a consistent misreading of the specification would
-be invisible: the decoder, the second interpreter and the test encoder would all
-agree with each other and all be wrong. Here the instruction selection and the
+In the lockstep campaign and most of the hand-written cases the instruction words
+are chosen and encoded by code in this repository, so a consistent misreading of the
+specification would be invisible there: the decoder, the second interpreter and the
+test encoder would all agree with each other and all be wrong. Here the instruction selection and the
 encoding are LLVM's, and the expected answers come from compiling the *same
 source file* — `guests/src/algorithms.rs` — for the host and running it on real
 hardware. The same holds for the C extension: the compressed instructions in
@@ -45,7 +45,8 @@ hardware. The same holds for the C extension: the compressed instructions in
 
 `MUTATIONS.md` shows that this is not a theoretical concern. Making the decoder,
 the reference interpreter and the test encoder misread the S-type immediate in
-the same way passes every other gate in the repository and is caught here alone.
+the same way passes the hand-written cases and the lockstep comparison, and is
+caught here and by the official tests, which the GNU assembler encoded.
 
 ## The contract with the emulator
 
