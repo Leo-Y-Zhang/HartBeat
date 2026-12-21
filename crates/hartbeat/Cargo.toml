@@ -4,7 +4,7 @@ description = "An RV32IMC interpreter, verified in lockstep against an independe
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 

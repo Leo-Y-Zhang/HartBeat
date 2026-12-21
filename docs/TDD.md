@@ -18,6 +18,8 @@ crates/hartbeat/tests/
   spec_vectors.rs   hand-written cases from the specification
   lockstep.rs       generated programs, both interpreters, compared per instruction
   programs.rs       LLVM-compiled guests, compared against the host
+  riscv_tests.rs    the official rv32ui, rv32um and rv32uc programs
+  elf_loader.rs     what the loader refuses
 ```
 
 ## Decisions, and why
@@ -42,7 +44,7 @@ or to trap. Trapping is the stricter choice. Both interpreters had to make the
 *same* choice for the comparison to mean anything, so this is a place where they
 are not independent, and `trap.rs` says so at the definition.
 
-**Anything outside RV32IM is rejected.** Including `fence.i` and the CSR
+**Anything outside RV32IMC is rejected.** Including `fence.i` and the CSR
 instructions. Accepting them as no-ops would let a program that depends on them
 appear to work.
 
@@ -75,10 +77,11 @@ and the test passed.
 
 Three registers are now held back from being written and initialised to point at
 the code page and the data page, so accesses land somewhere and runs continue.
-The same campaign now executes **252,428 instructions, 631 per program** — 112
-times the coverage, still with no divergence. The assertion at the bottom of
-`lockstep.rs` now fails if the average run is short, so the failure mode cannot
-come back silently.
+The same campaign then executed **252,428 instructions, 631 per program** — 112
+times the coverage, still with no divergence. With compressed instructions mixed
+in, it now executes 82,215, 206 per program. The assertion at the bottom of
+`lockstep.rs` fails if the average run is short, so the failure mode cannot come
+back silently.
 
 The general lesson is that a passing differential test says nothing until you
 know how much it executed, and the number is worth asserting on.
@@ -91,6 +94,7 @@ know how much it executed, and the number is worth asserting on.
 | Lockstep | Any per-instruction disagreement between two implementations, over generated programs | `lockstep.rs` |
 | Legality agreement | A decoder too permissive or too strict, over 200,000 random words | `lockstep.rs` |
 | Compiled programs | A misreading of the specification shared by everything in this repository | `programs.rs` |
+| Official tests | The same, from programs, expected values and encodings that are the RISC-V project's | `riscv_tests.rs` |
 | Mutation campaign | A gate that is not actually load-bearing | `tools/mutations.py` |
 | MSRV build | A stated minimum Rust version nobody ever built with | CI |
 | gitleaks, pinned binary, full history | Secrets | CI |

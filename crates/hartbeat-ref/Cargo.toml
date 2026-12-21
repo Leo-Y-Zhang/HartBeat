@@ -4,6 +4,6 @@ description = "A second RV32IMC interpreter, written differently on purpose"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]

@@ -143,7 +143,7 @@ vectors now check that those encodings are refused, and nothing else catches it.
 ## Running it
 
 ```
-cargo test --release              # 71 tests
+cargo test --release              # 75 tests
 ```
 
 The generated programs and the mutation campaign are reproducible from their
@@ -200,7 +200,7 @@ by `cargo test`.
 | `tools/build-riscv-tests.sh` | Rebuilds those images from riscv-tests at the pinned commit |
 | `tools/mutations.py` | Breaks the emulator seventeen ways and records which gates noticed |
 
-1,800 lines of implementation, 2,126 lines of tests.
+1,822 lines of implementation, 2,189 lines of tests.
 
 ## Licence
 

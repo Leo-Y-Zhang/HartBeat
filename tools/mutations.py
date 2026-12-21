@@ -56,9 +56,9 @@ MUTATIONS = [
         edits=[(EXEC, "let target = hart.reg(rs1).wrapping_add(imm as u32) & !1;",
                       "let target = hart.reg(rs1).wrapping_add(imm as u32);")],
         why="Every indirect call goes through this, and the bit is only ever set "
-            "when the offset is odd -- which a compiler does emit. The official "
-            "riscv-tests never form an odd target, so only the hand-written case "
-            "sees this one.",
+            "when the offset is odd -- which a compiler does emit. The compiled "
+            "guests and the official riscv-tests never form an odd target, so "
+            "neither sees this one.",
     ),
     dict(
         name="Unsigned comparison becomes signed",

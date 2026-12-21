@@ -26,10 +26,11 @@ about.
 
 ## Success criteria
 
-- RV32I and the M extension: 48 instructions, decoded strictly, with anything
-  outside them rejected rather than approximated.
-- Three gates that fail for different reasons, each demonstrably catching
-  something the others miss.
+- RV32I and the M extension, 48 instructions, and the 27 compressed instructions
+  that need no floating point, decoded strictly, with anything outside them
+  rejected rather than approximated.
+- Four gates that fail for different reasons, each demonstrably catching
+  something another misses.
 - Real compiled programs, produced by a toolchain with no connection to this
   project, executed and checked against an oracle that is also not this project's
   opinion.
@@ -47,20 +48,20 @@ second and fourth.
   not make the verification argument any better.
 - **Privileged architecture.** No CSRs, no interrupts, no address translation.
   A trap ends the run and reports why.
-- **Compressed or floating-point extensions.** RV32IM only.
-- **Passing the official conformance suite.** Wanted, and honestly out of reach
-  here: `riscv-tests` needs a GNU cross-toolchain that will not install on this
-  machine. `MUTATIONS.md` names the one surviving mutation that a conformance
-  suite would have caught, so the cost of the gap is on the record rather than
-  glossed.
+- **Floating point.** No F or D, so the compressed floating-point loads and
+  stores are refused as well.
+- **The privileged conformance suites.** The official rv32ui, rv32um and rv32uc
+  programs run and pass (`fixtures/riscv-tests/PROVENANCE.md` lists the two left
+  out and why); rv32mi and rv32si test a privileged architecture this hart does
+  not have.
 - **Verification in the formal sense.** These are tests. The proof-shaped version
   of this kind of argument is a different repository.
 
 ## The decision that shaped it
 
 The obvious design is one interpreter and a lot of tests. What is here instead is
-two interpreters and three gates, because of a specific worry: tests written by
+two interpreters and four gates, because of a specific worry: tests written by
 the person who wrote the emulator, using encoders written by the same person,
 check that the code matches its author's understanding and nothing more. The
-compiled-program gate exists to break that circle, and the mutation campaign
-exists to prove the circle was really broken rather than redrawn.
+compiled-program gate and the official tests exist to break that circle, and the
+mutation campaign exists to prove the circle was really broken rather than redrawn.
