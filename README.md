@@ -1,7 +1,7 @@
 # HartBeat
 
-An RV32IMC interpreter in Rust, and — the part that is actually the point — four
-independent ways of checking that it is right.
+HartBeat runs programs compiled for a 32-bit RISC-V processor (RV32IMC), in Rust. The point is
+less the emulator than the four ways of checking that it is right.
 
 A hart is what RISC-V calls a hardware thread. Writing one that runs a compiled
 program is a weekend; being able to say why you believe it is correct is the
