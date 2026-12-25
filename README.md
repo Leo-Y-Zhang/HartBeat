@@ -199,6 +199,7 @@ by `cargo test`.
 | `conformance/env/` | The minimal environment the official tests are built against |
 | `tools/build-riscv-tests.sh` | Rebuilds those images from riscv-tests at the pinned commit |
 | `tools/mutations.py` | Breaks the emulator seventeen ways and records which gates noticed |
+| `PRINCIPLES.md` | What it promises, and how it could be wrong without anybody noticing |
 
 1,822 lines of implementation, 2,189 lines of tests.
 
