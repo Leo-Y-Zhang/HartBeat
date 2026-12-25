@@ -3,6 +3,13 @@ Read it, run it, check it — no reuse rights granted
 
 Copyright (c) 2026 Leo Y. Zhang. All rights reserved.
 
+THIRD-PARTY CONTENT, AND WHAT THIS LICENCE DOES NOT COVER
+
+The images in `fixtures/riscv-tests/` are built from riscv-tests and stay under its
+BSD licence, reproduced in `fixtures/riscv-tests/LICENSE`.
+
+Nothing below applies to it, and nothing below limits what its own licence allows.
+
 ================================================================================
 1. AUTHORSHIP AND OWNERSHIP
 ================================================================================
