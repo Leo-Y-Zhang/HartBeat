@@ -440,18 +440,33 @@ fn lockstep(pair: &mut Pair, budget: usize) -> Result<usize, String> {
     Ok(budget)
 }
 
-/// Compare every byte of the data page after the run, so a store that is never
-/// read back is still checked.
+/// Compare every byte of the data page and of the code page after the run, so a
+/// store that is never read back is still checked, wherever it went.
 fn compare_memory(pair: &Pair) -> Result<(), String> {
-    for offset in 0..PAGE as u32 {
-        let addr = DATA + offset;
-        let a = pair.primary.mem.read(addr, 1, 0).ok();
-        let b = pair.reference.peek(addr).map(u32::from);
-        if a != b {
-            return Err(format!("data byte {addr:#010x} diverged: {a:?} vs {b:?}"));
+    for start in [DATA, ENTRY] {
+        for addr in start..start + PAGE as u32 {
+            let a = pair.primary.mem.read(addr, 1, 0).ok();
+            let b = pair.reference.peek(addr).map(u32::from);
+            if a != b {
+                return Err(format!("byte {addr:#010x} diverged: {a:?} vs {b:?}"));
+            }
         }
     }
     Ok(())
+}
+
+/// One byte changed in the reference only, first in one page and then in the
+/// other.
+#[test]
+fn a_byte_that_differs_in_either_page_is_seen() {
+    let mut pair = build(&[0; 4], [0; 32], &[0; PAGE]);
+    assert_eq!(compare_memory(&pair), Ok(()));
+    for addr in [DATA + 5, ENTRY + PAGE as u32 - 1] {
+        pair.reference.write_bytes(addr, &[0xa5]);
+        assert!(compare_memory(&pair).unwrap_err().contains("diverged"));
+        pair.primary.mem.write_slice(addr, &[0xa5]);
+        assert_eq!(compare_memory(&pair), Ok(()));
+    }
 }
 
 #[test]
@@ -551,6 +566,62 @@ fn fully_random_words_agree_on_legality() {
     }
     println!("{legal} legal, {illegal} illegal encodings agreed on");
     assert!(legal > 1000, "the sample found almost no legal encodings");
+}
+
+/// Legal 32-bit words of RV32IM with `rd` and `rs1` zero, counted from the
+/// specification's opcode tables rather than from either interpreter. The other
+/// 22 bits are counted in full:
+///
+/// | opcode | legal | why |
+/// | --- | ---: | --- |
+/// | lui, auipc, jal | 3 x 32,768 | the bits left are all immediate |
+/// | jalr | 4,096 | funct3 0 and a 12-bit immediate |
+/// | branches | 6 x 4,096 | funct3 2 and 3 are reserved |
+/// | loads | 5 x 4,096 | lb, lh, lw, lbu, lhu |
+/// | stores | 3 x 4,096 | sb, sh, sw |
+/// | immediate arithmetic | 6 x 4,096 + 3 x 32 | a shift fixes its upper seven bits |
+/// | register arithmetic | 18 x 32 | ten of RV32I, eight of M |
+/// | fence | 4,096 | funct3 0. `fence.i`, funct3 1, is an extension of its own |
+/// | ecall, ebreak | 2 | two words, and no other system instruction |
+const RV32IM_LEGAL: usize = 98_304 + 4_096 * (1 + 6 + 5 + 3 + 6 + 1) + 32 * (3 + 18) + 2;
+
+/// The refusal of 32-bit words, against a number from the specification.
+///
+/// Two interpreters that agree can be wrong together: with `fence.i` accepted by
+/// both, everything else stayed green. All of `rd` and `rs1` are not needed for
+/// this, because the only instructions whose legality depends on them are the
+/// two system words; those are tried with every value of both.
+#[test]
+fn the_number_of_legal_32_bit_words_is_the_specifications() {
+    let mut reference = RefHart::new(ENTRY);
+    let mut legal = |word: u32| {
+        reference.write_bytes(ENTRY, &word.to_le_bytes());
+        reference.pc = ENTRY;
+        let theirs = !matches!(reference.step(), Err(RefTrap::Illegal));
+        let ours = hartbeat::decode(word).is_some();
+        assert_eq!(ours, theirs, "word {word:#010x}");
+        ours
+    };
+
+    let mut found = 0;
+    for upper in 0..1u32 << 12 {
+        for middle in 0..8u32 {
+            for opcode in (3..128u32).step_by(4) {
+                found += usize::from(legal(upper << 20 | middle << 12 | opcode));
+            }
+        }
+    }
+    assert_eq!(found, RV32IM_LEGAL);
+
+    let system = |word: u32| {
+        (1..1u32 << 10).filter(|at| {
+            let (rd, rs1) = (at & 31, at >> 5);
+            hartbeat::decode(word | rd << 7 | rs1 << 15).is_some()
+        })
+    };
+    assert_eq!(system(0x0000_0073).count(), 0, "ecall with a register");
+    assert_eq!(system(0x0010_0073).count(), 0, "ebreak with a register");
+    assert!(!legal(0x0000_100f), "fence.i");
 }
 
 /// Legal compressed encodings in RV32C, counted from the RVC opcode map rather

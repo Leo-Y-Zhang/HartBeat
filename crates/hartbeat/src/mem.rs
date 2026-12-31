@@ -7,18 +7,22 @@
 //! guest that touches memory it was never given has a bug, and silently returning
 //! zero or allocating would hide it behind plausible-looking output.
 
-use std::collections::BTreeMap;
-
 use crate::trap::Trap;
 
 /// Page size. Nothing depends on the value beyond allocation granularity.
 pub const PAGE_BITS: u32 = 12;
 pub const PAGE_SIZE: usize = 1 << PAGE_BITS;
 
-/// Byte-addressed memory, allocated a page at a time.
+type Page = [u8; PAGE_SIZE];
+/// Entries in one level of the table: ten bits of the address each.
+const FAN_OUT: usize = 1 << 10;
+
+/// Memory as a two-level table, ten bits, ten bits and a page offset: the
+/// shape RISC-V's own Sv32 has. A page exists once something was loaded into
+/// it, and an access to any other address is a fault.
 #[derive(Clone, Default)]
 pub struct Memory {
-    pages: BTreeMap<u32, Box<[u8; PAGE_SIZE]>>,
+    tables: Vec<Option<Box<[Option<Box<Page>>]>>>,
 }
 
 impl Memory {
@@ -26,76 +30,95 @@ impl Memory {
         Self::default()
     }
 
-    fn page_of(addr: u32) -> u32 {
-        addr >> PAGE_BITS
+    /// The index into each level, and the offset in the page.
+    #[inline]
+    fn split(addr: u32) -> (usize, usize, usize) {
+        let page = (addr >> PAGE_BITS) as usize;
+        let offset = addr as usize & (PAGE_SIZE - 1);
+        (page / FAN_OUT, page % FAN_OUT, offset)
     }
 
-    fn offset_of(addr: u32) -> usize {
-        (addr & (PAGE_SIZE as u32 - 1)) as usize
+    #[inline]
+    fn page(&self, addr: u32) -> Option<&Page> {
+        let (high, low, _) = Self::split(addr);
+        self.tables.get(high)?.as_ref()?[low].as_deref()
     }
 
-    /// Make the page containing `addr` exist.
+    #[inline]
+    fn page_mut(&mut self, addr: u32) -> Option<&mut Page> {
+        let (high, low, _) = Self::split(addr);
+        self.tables.get_mut(high)?.as_mut()?[low].as_deref_mut()
+    }
+
+    /// Make sure the page holding `addr` exists, zeroed if it is new.
     pub fn touch(&mut self, addr: u32) {
-        self.pages
-            .entry(Self::page_of(addr))
-            .or_insert_with(|| Box::new([0u8; PAGE_SIZE]));
+        let (high, low, _) = Self::split(addr);
+        if self.tables.len() <= high {
+            self.tables.resize_with(high + 1, || None);
+        }
+        let table = self.tables[high].get_or_insert_with(|| vec![None; FAN_OUT].into());
+        table[low].get_or_insert_with(|| Box::new([0; PAGE_SIZE]));
     }
 
-    /// Place bytes at `addr`, allocating as needed. Used by the loader and by
-    /// tests; not reachable from guest code.
-    pub fn write_slice(&mut self, addr: u32, data: &[u8]) {
-        for (i, byte) in data.iter().enumerate() {
-            let a = addr.wrapping_add(i as u32);
-            self.touch(a);
-            let page = self.pages.get_mut(&Self::page_of(a)).expect("just touched");
-            page[Self::offset_of(a)] = *byte;
+    /// Map `len` bytes from `addr` and hand each page's part of them to `each`,
+    /// with the number of bytes that came before it.
+    fn map(&mut self, addr: u32, len: usize, mut each: impl FnMut(&mut [u8], usize)) {
+        let mut done = 0;
+        while done < len {
+            let at = addr.wrapping_add(done as u32);
+            let (_, _, offset) = Self::split(at);
+            let part = (PAGE_SIZE - offset).min(len - done);
+            self.touch(at);
+            let page = self.page_mut(at).expect("just touched");
+            each(&mut page[offset..offset + part], done);
+            done += part;
         }
     }
 
-    fn read_byte(&self, addr: u32, pc: u32) -> Result<u8, Trap> {
-        self.pages
-            .get(&Self::page_of(addr))
-            .map(|page| page[Self::offset_of(addr)])
-            .ok_or(Trap::AccessFault { pc, addr })
+    /// Copy `data` in, mapping the pages it needs.
+    pub fn write_slice(&mut self, addr: u32, data: &[u8]) {
+        self.map(addr, data.len(), |part, done| {
+            part.copy_from_slice(&data[done..done + part.len()]);
+        });
     }
 
-    fn write_byte(&mut self, addr: u32, value: u8, pc: u32) -> Result<(), Trap> {
-        let page = self
-            .pages
-            .get_mut(&Self::page_of(addr))
-            .ok_or(Trap::AccessFault { pc, addr })?;
-        page[Self::offset_of(addr)] = value;
-        Ok(())
+    /// Write `len` zeros, mapping the pages they need.
+    pub fn zero(&mut self, addr: u32, len: usize) {
+        self.map(addr, len, |part, _| part.fill(0));
     }
 
-    /// Read `width` bytes little-endian. `width` is 1, 2 or 4.
+    /// Little-endian read of 1, 2 or 4 bytes. An aligned access of at most four
+    /// bytes never leaves its page, so one lookup answers it.
+    #[inline]
     pub fn read(&self, addr: u32, width: u32, pc: u32) -> Result<u32, Trap> {
         if addr % width != 0 {
             return Err(Trap::MisalignedAccess { pc, addr, width });
         }
-        let mut value: u32 = 0;
-        for i in 0..width {
-            let byte = self.read_byte(addr.wrapping_add(i), pc)?;
-            value |= (byte as u32) << (8 * i);
-        }
-        Ok(value)
+        let page = self.page(addr).ok_or(Trap::AccessFault { pc, addr })?;
+        let at = Self::split(addr).2;
+        Ok(match width {
+            1 => page[at] as u32,
+            2 => u16::from_le_bytes([page[at], page[at + 1]]) as u32,
+            _ => u32::from_le_bytes([page[at], page[at + 1], page[at + 2], page[at + 3]]),
+        })
     }
 
-    /// Write the low `width` bytes of `value` little-endian.
+    /// Little-endian write of the low 1, 2 or 4 bytes of `value`.
+    #[inline]
     pub fn write(&mut self, addr: u32, value: u32, width: u32, pc: u32) -> Result<(), Trap> {
         if addr % width != 0 {
             return Err(Trap::MisalignedAccess { pc, addr, width });
         }
-        for i in 0..width {
-            let byte = (value >> (8 * i)) as u8;
-            self.write_byte(addr.wrapping_add(i), byte, pc)?;
-        }
+        let page = self.page_mut(addr).ok_or(Trap::AccessFault { pc, addr })?;
+        let at = Self::split(addr).2;
+        let width = width as usize;
+        page[at..at + width].copy_from_slice(&value.to_le_bytes()[..width]);
         Ok(())
     }
 
-    /// Number of allocated pages. Reported by the CLI, and a cheap way for a
-    /// test to notice an unintended allocation.
+    /// How many pages exist.
     pub fn mapped_pages(&self) -> usize {
-        self.pages.len()
+        let tables = self.tables.iter().flatten();
+        tables.map(|table| table.iter().flatten().count()).sum()
     }
 }

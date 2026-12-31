@@ -18,7 +18,17 @@ pub enum ElfError {
     BadSegment,
     NothingToLoad,
     EntryNotLoaded,
+    /// The segments together ask for more memory than [`MAX_LOADED`], or one of
+    /// them runs past the end of the address space.
+    TooLarge,
 }
+
+/// The most memory one image may ask for, all segments together: 256 MB.
+///
+/// The size of a segment in memory is a number in a header, not something the
+/// file has to contain, so 88 bytes can ask for all four gigabytes. The largest
+/// image in this repository needs 16 KB.
+pub const MAX_LOADED: usize = 256 << 20;
 
 impl std::fmt::Display for ElfError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -32,6 +42,7 @@ impl std::fmt::Display for ElfError {
             ElfError::BadSegment => "a segment larger in the file than in memory",
             ElfError::NothingToLoad => "no loadable segments",
             ElfError::EntryNotLoaded => "the entry point is outside every loaded segment",
+            ElfError::TooLarge => "more memory than a program here may have (256 MB)",
         };
         f.write_str(text)
     }
@@ -92,6 +103,7 @@ pub fn load(bytes: &[u8], mem: &mut Memory) -> Result<u32, ElfError> {
     let phnum = u16_at(bytes, 44)? as usize;
 
     let mut loaded = 0usize;
+    let mut wanted = 0usize;
     let mut entry_loaded = false;
     for i in 0..phnum {
         let base = phoff + i * phentsize;
@@ -105,6 +117,10 @@ pub fn load(bytes: &[u8], mem: &mut Memory) -> Result<u32, ElfError> {
         if filesz > memsz {
             return Err(ElfError::BadSegment);
         }
+        wanted = wanted.saturating_add(memsz);
+        if wanted > MAX_LOADED || vaddr as u64 + memsz as u64 > 1 << 32 {
+            return Err(ElfError::TooLarge);
+        }
         entry_loaded |= (entry.wrapping_sub(vaddr) as usize) < memsz;
 
         let data = bytes
@@ -114,11 +130,7 @@ pub fn load(bytes: &[u8], mem: &mut Memory) -> Result<u32, ElfError> {
 
         // Zero-fill to memsz, and make sure every page of the segment exists
         // even when it is entirely .bss.
-        if memsz > filesz {
-            let zeros = vec![0u8; memsz - filesz];
-            mem.write_slice(vaddr.wrapping_add(filesz as u32), &zeros);
-        }
-
+        mem.zero(vaddr.wrapping_add(filesz as u32), memsz - filesz);
         if filesz > 0 || memsz > 0 {
             loaded += 1;
         }
