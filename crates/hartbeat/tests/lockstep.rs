@@ -613,14 +613,11 @@ fn the_number_of_legal_32_bit_words_is_the_specifications() {
     }
     assert_eq!(found, RV32IM_LEGAL);
 
-    let system = |word: u32| {
-        (1..1u32 << 10).filter(|at| {
-            let (rd, rs1) = (at & 31, at >> 5);
-            hartbeat::decode(word | rd << 7 | rs1 << 15).is_some()
-        })
-    };
-    assert_eq!(system(0x0000_0073).count(), 0, "ecall with a register");
-    assert_eq!(system(0x0010_0073).count(), 0, "ebreak with a register");
+    for registers in 1..1u32 << 10 {
+        let bits = (registers & 31) << 7 | (registers >> 5) << 15;
+        assert!(!legal(0x0000_0073 | bits), "ecall with a register");
+        assert!(!legal(0x0010_0073 | bits), "ebreak with a register");
+    }
     assert!(!legal(0x0000_100f), "fence.i");
 }
 
