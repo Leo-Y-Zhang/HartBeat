@@ -1,5 +1,5 @@
 # Principles
-Checked: 2026-12-25
+Checked: 2026-12-31
 
 One page for the next person who changes this code, and for anyone asked to explain it.
 
@@ -34,7 +34,7 @@ The guest cannot reach files or the network, because there are no system calls. 
 | A reserved 16-bit encoding is accepted by both interpreters | All 49,152 are tried, and the number of legal ones must be the one counted from the specification | `crates/hartbeat/tests/lockstep.rs::every_compressed_encoding_agrees_and_the_count_is_the_specifications` |
 | An official test drops out of the run, and the rest still passes | The list in the test must equal the images on disk | `crates/hartbeat/tests/riscv_tests.rs::every_image_is_run` |
 | A file that is no finished program is started, and the loader's fault looks like the program's | Images that load nothing, need relocation or start outside every segment are refused | `crates/hartbeat/tests/elf_loader.rs::an_entry_point_outside_every_segment_is_refused`, `crates/hartbeat/tests/elf_loader.rs::a_position_independent_image_is_refused` |
-| Both interpreters accept a 32-bit word that RV32IMC does not have. When both were changed to accept `fence.i`, every gate stayed green | Hand-written cases for the reserved shifts, two system words and one unknown word. Random words only find a difference between the two | OPEN: count the legal 32-bit words by opcode, funct3 and funct7 against the specification, and add a case for `fence.i` |
-| A store outside the data page goes wrong in one interpreter. Lockstep compares only the data page: with stores into the code page thrown away it stayed green, and only the official `rvc` test noticed | One official test | OPEN: compare the code page after each run too |
-| An ELF file of 88 bytes asks for 4 GB of zeroed memory, and the process is killed for want of memory | Nothing | OPEN: refuse an image whose segments are larger in memory than a stated limit |
-| A program that gives up at `ebreak` is reported as halted, with exit code 0, the same as one that finished with `ecall` | Nothing, and no test runs the command line at all | OPEN: give `ebreak` its own exit code, and test the exit codes |
+| Both interpreters accept a 32-bit word that RV32IMC does not have. When both were changed to accept `fence.i`, every gate stayed green | The legal words are counted over every opcode, funct3 and upper twelve bits, and the count must be the one taken from the specification | `crates/hartbeat/tests/lockstep.rs::the_number_of_legal_32_bit_words_is_the_specifications` |
+| A store outside the data page goes wrong in one interpreter | The code page is compared after each run too | `crates/hartbeat/tests/lockstep.rs::a_different_seed_agrees_too`, `crates/hartbeat/tests/lockstep.rs::a_byte_that_differs_in_either_page_is_seen` |
+| An ELF file of 88 bytes asks for 4 GB of zeroed memory, and the process is killed for want of memory | All segments together may ask for 256 MB, and none may run past the last address | `crates/hartbeat/tests/elf_loader.rs::an_image_that_asks_for_more_memory_than_the_limit_is_refused`, `crates/hartbeat/tests/elf_loader.rs::a_segment_past_the_end_of_the_address_space_is_refused` |
+| A program that stops at `ebreak` cannot be told from one that stops at `ecall`. The guests here finish with the first and the official tests with the second, so both are exit code 0 | The output names the instruction, and every exit code is tested | `crates/hartbeat/tests/cli.rs::a_halt_is_exit_code_0_and_names_the_instruction`, `crates/hartbeat/tests/cli.rs::a_program_that_traps_is_exit_code_1` |

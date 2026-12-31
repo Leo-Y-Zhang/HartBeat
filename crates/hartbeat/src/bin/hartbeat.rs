@@ -80,8 +80,12 @@ fn main() -> ExitCode {
     }
 
     match stop {
-        Stop::Halted(Trap::EnvironmentCall { .. }) | Stop::Halted(Trap::Breakpoint { .. }) => {
-            println!("halted after {} instructions", hart.steps());
+        Stop::Halted(trap @ (Trap::EnvironmentCall { .. } | Trap::Breakpoint { .. })) => {
+            let by = match trap {
+                Trap::Breakpoint { .. } => "ebreak",
+                _ => "ecall",
+            };
+            println!("halted at {by} after {} instructions", hart.steps());
             ExitCode::SUCCESS
         }
         Stop::Halted(trap) => {

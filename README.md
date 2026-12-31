@@ -42,8 +42,8 @@ instruction it stands for, the second executes the parcel itself, gathering each
 scattered immediate bit by bit from tables copied out of the specification's
 format diagrams. The two run generated programs one instruction at a time and the
 whole architectural state — 32 registers, the pc and trap cause — is compared
-after every step, including trapping steps, with the data page compared
-afterwards as well. A divergence is reported at the instruction that caused it:
+after every step, including trapping steps, with every byte of the data page and
+the code page compared afterwards as well. A divergence is reported at the instruction that caused it:
 
 ```
 step 2: pc 0x80000008 word 0x41535133: x2 diverged, primary 0xffffffff reference 0x001fffff
@@ -58,6 +58,11 @@ identically, and accept exactly **28,823**, the number counted from the
 specification's opcode tables (`lockstep.rs` derives it). That number comes
 from the specification rather than from the other interpreter, so two
 interpreters that share a misreading cannot pass it together.
+
+The 32-bit words get the same treatment as far as it matters: every opcode, funct3
+and upper twelve bits, a million words with `rd` and `rs1` zero, of which the
+specification makes **189,090** legal. Only `ecall` and `ebreak` care about the
+other ten bits, and those two are tried with every value of them.
 
 **3. Real programs compiled by LLVM.** Five freestanding Rust programs are
 compiled for `riscv32im-unknown-none-elf`, loaded from ELF, and run. Each is also
@@ -138,12 +143,13 @@ every register, some of them holding odd values.
 The first version's one survivor is now killed: widening `srai`'s shift amount to
 six bits, an RV64 habit, makes both interpreters accept encodings the
 specification reserves, which changes nothing about any valid program. The spec
-vectors now check that those encodings are refused, and nothing else catches it.
+vectors now check that those encodings are refused, and the count of legal 32-bit
+words notices as well.
 
 ## Running it
 
 ```
-cargo test --release              # 75 tests
+cargo test --release              # 83 tests
 ```
 
 The generated programs and the mutation campaign are reproducible from their
@@ -169,10 +175,7 @@ by `cargo test`.
   stores are refused too. Encodings outside RV32IMC are rejected rather than
   approximated, including `fence.i` and the CSR instructions, because accepting
   them as no-ops would let a program that depends on them appear to work.
-- **Exhaustive refusal of 32-bit encodings.** Every compressed encoding is
-  checked against the count the specification gives. The four billion 32-bit
-  ones are sampled, with hand-written cases for the reserved shift encodings,
-  and the official suite checks only what defined instructions do. The
+- **Privileged tests.** The official suite is run for what RV32IMC defines. Its
   privileged suites (rv32mi, rv32si) are not run, because there is nothing
   privileged for them to test.
 - **Speed.** A plain match interpreter with a `BTreeMap` page table. It is written

@@ -41,55 +41,63 @@ impl Memory {
             .or_insert_with(|| Box::new([0u8; PAGE_SIZE]));
     }
 
-    /// Place bytes at `addr`, allocating as needed. Used by the loader and by
-    /// tests; not reachable from guest code.
-    pub fn write_slice(&mut self, addr: u32, data: &[u8]) {
-        for (i, byte) in data.iter().enumerate() {
-            let a = addr.wrapping_add(i as u32);
-            self.touch(a);
-            let page = self.pages.get_mut(&Self::page_of(a)).expect("just touched");
-            page[Self::offset_of(a)] = *byte;
+    /// Map `len` bytes from `addr` and hand each page's part of them to `each`,
+    /// with the number of bytes that came before it.
+    fn map(&mut self, addr: u32, len: usize, mut each: impl FnMut(&mut [u8], usize)) {
+        let mut done = 0;
+        while done < len {
+            let at = addr.wrapping_add(done as u32);
+            let offset = Self::offset_of(at);
+            let part = (PAGE_SIZE - offset).min(len - done);
+            self.touch(at);
+            let page = self
+                .pages
+                .get_mut(&Self::page_of(at))
+                .expect("just touched");
+            each(&mut page[offset..offset + part], done);
+            done += part;
         }
     }
 
-    fn read_byte(&self, addr: u32, pc: u32) -> Result<u8, Trap> {
-        self.pages
-            .get(&Self::page_of(addr))
-            .map(|page| page[Self::offset_of(addr)])
-            .ok_or(Trap::AccessFault { pc, addr })
+    /// Copy `data` in, mapping the pages it needs.
+    pub fn write_slice(&mut self, addr: u32, data: &[u8]) {
+        self.map(addr, data.len(), |part, done| {
+            part.copy_from_slice(&data[done..done + part.len()]);
+        });
     }
 
-    fn write_byte(&mut self, addr: u32, value: u8, pc: u32) -> Result<(), Trap> {
-        let page = self
-            .pages
-            .get_mut(&Self::page_of(addr))
-            .ok_or(Trap::AccessFault { pc, addr })?;
-        page[Self::offset_of(addr)] = value;
-        Ok(())
+    /// Write `len` zeros, mapping the pages they need.
+    pub fn zero(&mut self, addr: u32, len: usize) {
+        self.map(addr, len, |part, _| part.fill(0));
     }
 
-    /// Read `width` bytes little-endian. `width` is 1, 2 or 4.
+    /// Little-endian read of 1, 2 or 4 bytes. An aligned access of at most four
+    /// bytes never leaves its page, so one lookup answers it.
     pub fn read(&self, addr: u32, width: u32, pc: u32) -> Result<u32, Trap> {
         if addr % width != 0 {
             return Err(Trap::MisalignedAccess { pc, addr, width });
         }
-        let mut value: u32 = 0;
-        for i in 0..width {
-            let byte = self.read_byte(addr.wrapping_add(i), pc)?;
-            value |= (byte as u32) << (8 * i);
-        }
-        Ok(value)
+        let page = self
+            .pages
+            .get(&Self::page_of(addr))
+            .ok_or(Trap::AccessFault { pc, addr })?;
+        let at = Self::offset_of(addr);
+        let mut bytes = [0; 4];
+        bytes[..width as usize].copy_from_slice(&page[at..at + width as usize]);
+        Ok(u32::from_le_bytes(bytes))
     }
 
-    /// Write the low `width` bytes of `value` little-endian.
+    /// Little-endian write of the low 1, 2 or 4 bytes of `value`.
     pub fn write(&mut self, addr: u32, value: u32, width: u32, pc: u32) -> Result<(), Trap> {
         if addr % width != 0 {
             return Err(Trap::MisalignedAccess { pc, addr, width });
         }
-        for i in 0..width {
-            let byte = (value >> (8 * i)) as u8;
-            self.write_byte(addr.wrapping_add(i), byte, pc)?;
-        }
+        let page = self
+            .pages
+            .get_mut(&Self::page_of(addr))
+            .ok_or(Trap::AccessFault { pc, addr })?;
+        let at = Self::offset_of(addr);
+        page[at..at + width as usize].copy_from_slice(&value.to_le_bytes()[..width as usize]);
         Ok(())
     }
 

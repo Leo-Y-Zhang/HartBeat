@@ -37,7 +37,7 @@ argument for keeping every gate: each one misses something another catches.
 | C.SRAI expands to a logical shift | caught | caught | - | caught |
 | JALR links pc + 4 even when it was compressed | caught | caught | - | caught |
 | BOTH interpreters and the test encoder misread the S-type immediate | - | - | caught | caught |
-| BOTH interpreters treat SRAI's shift amount as six bits | caught | - | - | - |
+| BOTH interpreters treat SRAI's shift amount as six bits | caught | caught | - | - |
 | BOTH interpreters compute AUIPC from the following instruction | caught | - | caught | caught |
 | BOTH interpreters and the test encoder swap bits 6 and 7 of the C.J offset | caught | - | - | - |
 | BOTH interpreters accept C.ADDI4SPN with a zero immediate | caught | caught | - | - |
@@ -249,7 +249,7 @@ argument for keeping every gate: each one misses something another catches.
 
 - **Why it matters:** An RV64 habit carried into an RV32 decoder. Both interpreters then accept encodings the specification reserves. It changes nothing about any valid program, so no amount of running valid programs can see it, and the two interpreters agree because both were changed. The official riscv-tests do not catch it either: they check what defined instructions do, not that reserved encodings are refused. It survived every gate until the spec vectors began checking that the shift encodings with bit 5 of the amount set are refused.
 - **Verdict:** KILLED
-- **Caught by:** `spec_vectors`
+- **Caught by:** `spec_vectors`, `lockstep`
 
 `crates/hartbeat/src/decode.rs`
 

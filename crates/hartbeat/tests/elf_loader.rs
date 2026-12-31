@@ -115,3 +115,45 @@ fn an_entry_point_outside_every_segment_is_refused() {
         );
     }
 }
+
+/// The size of a segment in memory is a number in its header. 88 bytes used to
+/// be enough to have four gigabytes zeroed, page by page.
+#[test]
+fn an_image_that_asks_for_more_memory_than_the_limit_is_refused() {
+    let limit = elf::MAX_LOADED as u32;
+    for memsz in [limit + 1, 0x7fff_ffff, u32::MAX] {
+        let mut mem = Memory::new();
+        assert_eq!(
+            elf::load(&one_segment(2, 0, 4, memsz), &mut mem),
+            Err(elf::ElfError::TooLarge),
+            "{memsz:#x} bytes"
+        );
+        assert_eq!(mem.mapped_pages(), 0, "nothing should have been mapped");
+    }
+
+    // One header of 16 MB, read 65,535 times because the table's stride is 0.
+    let mut image = one_segment(2, 0, 4, 16 << 20);
+    image[42..44].copy_from_slice(&0u16.to_le_bytes());
+    image[44..46].copy_from_slice(&u16::MAX.to_le_bytes());
+    let refused = elf::load(&image, &mut Memory::new());
+    assert_eq!(refused, Err(elf::ElfError::TooLarge));
+}
+
+/// A segment that runs past the last address does not come back in at zero.
+#[test]
+fn a_segment_past_the_end_of_the_address_space_is_refused() {
+    let last_page = |memsz: u32| {
+        let mut image = header(2, 0xffff_f000, 52, 32, 1);
+        image.extend(load_segment(84, 0xffff_f000, 4, memsz));
+        image.extend_from_slice(&0x0000_0073u32.to_le_bytes());
+        image
+    };
+    let mut mem = Memory::new();
+    assert_eq!(elf::load(&last_page(0x1000), &mut mem), Ok(0xffff_f000));
+    assert_eq!(mem.mapped_pages(), 1);
+
+    let mut mem = Memory::new();
+    let past = elf::load(&last_page(0x1001), &mut mem);
+    assert_eq!(past, Err(elf::ElfError::TooLarge));
+    assert_eq!(mem.mapped_pages(), 0, "nothing should have been mapped");
+}
