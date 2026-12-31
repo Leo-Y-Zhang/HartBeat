@@ -646,9 +646,9 @@ const RV32C_LEGAL: usize = 6_136 + 15_584 + 7_103;
 /// Every one of the 49,152 compressed encodings, not a sample. Both interpreters
 /// must agree on which are legal; the count must match the opcode map's; and
 /// every legal one is executed on both, from the same state, with registers,
-/// `pc`, any trap and any stored bytes compared. This is the test of refusal the
-/// 32-bit side cannot have (four billion encodings), done exhaustively where it
-/// can be.
+/// `pc`, any trap and any stored bytes compared. This is the
+/// 32-bit test above without its shortcut, because here there is room to try
+/// every encoding.
 #[test]
 fn every_compressed_encoding_agrees_and_the_count_is_the_specifications() {
     let mut rng = Rng::new(0xc0de_c0de);
