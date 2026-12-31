@@ -1,13 +1,7 @@
 //! The command line: what it prints and the exit code a script sees.
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::process::Command;
-
-fn fixture(name: &str) -> String {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let path = root.join("../../fixtures").join(name);
-    path.to_str().expect("a UTF-8 path").to_owned()
-}
 
 fn hartbeat(args: &[&str]) -> (Option<i32>, String, String) {
     let run = Command::new(env!("CARGO_BIN_EXE_hartbeat"))
@@ -18,59 +12,67 @@ fn hartbeat(args: &[&str]) -> (Option<i32>, String, String) {
     (run.status.code(), text(run.stdout), text(run.stderr))
 }
 
+/// Run a program of one instruction: a header, one segment, one word.
+fn run_word(word: u32, args: &[&str]) -> (Option<i32>, String, String) {
+    const START: u32 = 0x8000_0000;
+    let mut image = vec![0u8; 52];
+    image[..7].copy_from_slice(b"\x7fELF\x01\x01\x01"); // 32-bit, little-endian
+    image[16] = 2; // ET_EXEC
+    image[18] = 0xf3; // EM_RISCV
+    image[24..28].copy_from_slice(&START.to_le_bytes());
+    image[28] = 52; // the program headers follow this one
+    image[42] = 32;
+    image[44] = 1;
+    for field in [1, 84, START, START, 4, 4, 5, 4, word] {
+        image.extend_from_slice(&field.to_le_bytes());
+    }
+    let name = format!("{word:08x}-{}.elf", args.len());
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, image).expect("a temporary file");
+    let mut all = vec![path.to_str().expect("a UTF-8 path")];
+    all.extend(args);
+    hartbeat(&all)
+}
+
+fn stdout(text: &str) -> (Option<i32>, String, String) {
+    (Some(0), text.to_owned(), String::new())
+}
+
 /// `ebreak` is how a guest here says it is done and `ecall` is how an official
 /// test does. Both are exit code 0, so the output says which one it was.
 #[test]
 fn a_halt_is_exit_code_0_and_names_the_instruction() {
-    for (image, by) in [
-        ("arith.elf", "halted at ebreak after "),
-        ("riscv-tests/rv32ui-add.elf", "halted at ecall after "),
-    ] {
-        let (code, out, err) = hartbeat(&[&fixture(image)]);
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{image}");
-        assert!(out.starts_with(by), "{image}: {out}");
-    }
-}
-
-#[test]
-fn a_program_that_does_not_halt_is_exit_code_2() {
-    let (code, out, err) = hartbeat(&[&fixture("arith.elf"), "--steps", "3"]);
-    assert_eq!((code, out.as_str()), (Some(2), ""));
-    assert_eq!(err, "step budget of 3 exhausted\n");
+    let ecall = run_word(0x0000_0073, &[]);
+    assert_eq!(ecall, stdout("halted at ecall after 0 instructions\n"));
+    let ebreak = run_word(0x0010_0073, &[]);
+    assert_eq!(ebreak, stdout("halted at ebreak after 0 instructions\n"));
 }
 
 #[test]
 fn a_program_that_traps_is_exit_code_1() {
-    // The image of `add` with its first instruction replaced by zeros.
-    let mut image = std::fs::read(fixture("riscv-tests/rv32ui-add.elf")).expect("the image");
-    let word = |at: usize| u32::from_le_bytes(image[at..at + 4].try_into().expect("4 bytes"));
-    let table = word(28) as usize;
-    let count = usize::from(image[44]);
-    let start = (0..count)
-        .map(|i| table + 32 * i)
-        .find(|&at| word(at) == 1 && word(at + 8) == word(24))
-        .map(|at| word(at + 4) as usize)
-        .expect("the entry starts a segment");
-    image[start..start + 4].fill(0);
-    let path = std::env::temp_dir().join(format!("hartbeat-trap-{}.elf", std::process::id()));
-    std::fs::write(&path, &image).expect("a temporary file");
-    let (code, out, err) = hartbeat(&[path.to_str().expect("a UTF-8 path")]);
-    std::fs::remove_file(&path).expect("the file is ours");
+    let (code, out, err) = run_word(0, &[]);
     assert_eq!((code, out.as_str()), (Some(1), ""));
     assert!(err.starts_with("trapped after 0 instructions: "), "{err}");
 }
 
 #[test]
+fn a_program_that_does_not_halt_is_exit_code_2() {
+    let (code, out, err) = run_word(0x0000_006f, &["--steps", "1000"]); // j .
+    assert_eq!((code, out.as_str()), (Some(2), ""));
+    assert_eq!(err, "step budget of 1000 exhausted\n");
+}
+
+#[test]
 fn what_cannot_be_run_is_exit_code_2_and_never_0() {
-    let readme = format!("{}/../../README.md", env!("CARGO_MANIFEST_DIR"));
+    let text = concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml");
     for args in [
         &[][..],
         &["--help"],
         &["no-such-file.elf"],
-        &[&readme],
-        &[&readme, "--steps"],
-        &[&readme, "--steps", "many"],
-        &[&readme, "another"],
+        &[text],
+        &[text, "--steps"],
+        &[text, "--steps", "many"],
+        &[text, "another"],
     ] {
         assert_eq!(hartbeat(args).0, Some(2), "{args:?}");
     }

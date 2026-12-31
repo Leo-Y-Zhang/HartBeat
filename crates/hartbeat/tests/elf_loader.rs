@@ -142,12 +142,18 @@ fn an_image_that_asks_for_more_memory_than_the_limit_is_refused() {
 /// A segment that runs past the last address does not come back in at zero.
 #[test]
 fn a_segment_past_the_end_of_the_address_space_is_refused() {
+    let last_page = |memsz: u32| {
+        let mut image = header(2, 0xffff_f000, 52, 32, 1);
+        image.extend(load_segment(84, 0xffff_f000, 4, memsz));
+        image.extend_from_slice(&0x0000_0073u32.to_le_bytes());
+        image
+    };
     let mut mem = Memory::new();
-    let last = elf::load(&one_segment(2, 0xffff_f000, 4, 0x1000), &mut mem);
-    assert_eq!((last, mem.mapped_pages()), (Ok(0xffff_f000), 1));
+    assert_eq!(elf::load(&last_page(0x1000), &mut mem), Ok(0xffff_f000));
+    assert_eq!(mem.mapped_pages(), 1);
 
     let mut mem = Memory::new();
-    let past = elf::load(&one_segment(2, 0xffff_f000, 4, 0x1001), &mut mem);
+    let past = elf::load(&last_page(0x1001), &mut mem);
     assert_eq!(past, Err(elf::ElfError::TooLarge));
     assert_eq!(mem.mapped_pages(), 0, "nothing should have been mapped");
 }
